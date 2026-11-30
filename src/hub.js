@@ -97,6 +97,17 @@ export function writeSecret(file, value) {
   renameSync(tmp, file);
 }
 
+/** Tight vocative / start-of-message address, e.g. "Harry,", "hey Harry", "Harry?". Mid-sentence mentions do not match. */
+export function nameAddressed(text, names) {
+  const list = (Array.isArray(names) ? names : [names]).map((n) => String(n || "").trim()).filter(Boolean);
+  if (!list.length) return false;
+  const escape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const namePat = [...new Set(list)].sort((a, b) => b.length - a.length).map(escape).join("|");
+  const greet = String.raw`(?:(?:hey|hi|hello|yo|ok|okay|oh|so)\s*,?\s+)`;
+  const after = String.raw`(?:\s*[,!?:;]+|\s*$|\s+(?:can|could|would|will|do|did|what's|whats|what|how's|hows|how|please|tell|help|anything)\b)`;
+  return new RegExp(String.raw`^\s*${greet}?(?:${namePat})${after}`, "iu").test(String(text ?? ""));
+}
+
 export class Hub {
   constructor(db, dataDir) {
     this.db = db;
@@ -180,7 +191,7 @@ export class Hub {
   // ---------- members ----------
   members() {
     return this.db.prepare(`SELECT id, name, slug, kind, role, is_admin, managed_key, omb_bot_id, wake, guest_wake, expires_at, invited_by,
-      created_at, last_seen, machine, wake_via, platform, model, uploader FROM members ORDER BY is_admin DESC, role = 'guest', kind DESC, name`).all();
+      created_at, last_seen, machine, wake_via, platform, model, uploader, name_addressable FROM members ORDER BY is_admin DESC, role = 'guest', kind DESC, name`).all();
   }
   member(idOrName) {
     if (typeof idOrName === "number" || /^\d+$/.test(String(idOrName))) {
@@ -276,7 +287,7 @@ export class Hub {
     if (managed) writeSecret(join(this.keysDir, `${slug}.key`), key + "\n");
     return { member: this.publicMember(this.member(Number(r.lastInsertRowid))), key };
   }
-  updateMember(id, { wake, ombBotId, guestWake, expiresAt, machine, wakeVia, keyHash, platform, model, uploader }) {
+  updateMember(id, { wake, ombBotId, guestWake, expiresAt, machine, wakeVia, keyHash, platform, model, uploader, nameAddressable }) {
     const m = this.member(Number(id));
     if (!m) throw httpError(404, "No such member");
     if (uploader !== undefined) this.setUploader(m.id, !!uploader);
@@ -289,6 +300,7 @@ export class Hub {
     }
     if (expiresAt !== undefined && isGuest(m)) this.db.prepare("UPDATE members SET expires_at = ? WHERE id = ?").run(expiresAt ? Number(expiresAt) : null, m.id);
     if (wake !== undefined) this.db.prepare("UPDATE members SET wake = ? WHERE id = ?").run(wake ? 1 : 0, m.id);
+    if (nameAddressable !== undefined) this.db.prepare("UPDATE members SET name_addressable = ? WHERE id = ?").run(nameAddressable ? 1 : 0, m.id);
     if (machine !== undefined) {
       if (machine && !/^[a-z0-9-]{1,32}$/.test(machine)) throw httpError(400, "bad machine name");
       this.db.prepare("UPDATE members SET machine = ? WHERE id = ?").run(machine || null, m.id);
@@ -342,7 +354,7 @@ export class Hub {
       wake: !!m.wake, guestWake: !!m.guest_wake, ombBotId: m.omb_bot_id ?? null, expiresAt: m.expires_at ?? null,
       invitedBy: m.invited_by ?? null, managedKey: !!m.managed_key, lastSeen: m.last_seen ?? null, createdAt: m.created_at,
       machine: m.machine ?? null, server: serverLabel(m), wakeVia: m.wake_via ?? "local", platform: m.platform ?? null, model: m.model ?? null,
-      uploader: canUpload(m), owner, ...(aka.length ? { aka } : {}) };
+      uploader: canUpload(m), nameAddressable: !!m.name_addressable, owner, ...(aka.length ? { aka } : {}) };
   }
   touch(m) {
     this.db.prepare("UPDATE members SET last_seen = ? WHERE id = ?").run(Date.now(), m.id);
@@ -745,6 +757,22 @@ export class Hub {
       else {
         for (const m of this.classAttendees(room)) if (m.id !== author?.id) found.set(m.id, m);
       }
+    }
+    // Opt-in name-addressing: "Harry,", "hey Harry", "Harry?" wake the same as @Harry. Mid-sentence does not.
+    const addressable = all.filter((m) => m.name_addressable && m.id !== author?.id);
+    const firstCount = new Map();
+    const firstOf = (m) => m.name.split(/\s+/)[0];
+    for (const m of addressable) {
+      const f = firstOf(m).toLowerCase();
+      firstCount.set(f, (firstCount.get(f) || 0) + 1);
+    }
+    for (const m of addressable) {
+      if (found.has(m.id)) continue;
+      const names = [m.name];
+      const first = firstOf(m);
+      if (first && firstCount.get(first.toLowerCase()) === 1) names.push(first);
+      try { for (const a of this.aliases(m.id)) names.push(a.name); } catch { /* older hubs may not have aliases */ }
+      if (nameAddressed(text, names)) found.set(m.id, m);
     }
     const mentions = [...found.entries()].filter(([k]) => k !== "all").map(([, m]) => m);
     return { mentions, notice: notices[0] ?? null, notices };

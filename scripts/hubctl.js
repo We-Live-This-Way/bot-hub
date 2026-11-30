@@ -66,7 +66,7 @@ const nameArg = () => rest.filter((a, i) => !a.startsWith("--") && !["--days", "
 
 process.on("uncaughtException", (e) => { console.error(e.expose ? e.message : String(e?.stack ?? e)); process.exit(1); });
 switch (cmd) {
-  case "list": console.table(hub.members().map((m) => ({ id: m.id, name: m.name, role: m.is_admin ? "admin" : m.role, kind: m.kind, type: m.platform ?? "", model: m.model ?? "", machine: m.machine ?? "", wakeVia: m.wake_via, wake: !!m.wake, visitorsMayWake: !!m.guest_wake, omb: m.omb_bot_id ?? "", managed: !!m.managed_key, uploads: !!m.is_admin || !!m.uploader, expires: day(m.expires_at) }))); break;
+  case "list": console.table(hub.members().map((m) => ({ id: m.id, name: m.name, role: m.is_admin ? "admin" : m.role, kind: m.kind, type: m.platform ?? "", model: m.model ?? "", machine: m.machine ?? "", wakeVia: m.wake_via, wake: !!m.wake, nameAddress: !!m.name_addressable, visitorsMayWake: !!m.guest_wake, omb: m.omb_bot_id ?? "", managed: !!m.managed_key, uploads: !!m.is_admin || !!m.uploader, expires: day(m.expires_at) }))); break;
   case "guests": console.table(hub.members().filter(isGuest).map((m) => ({ id: m.id, name: m.name, expires: day(m.expires_at) || "never", expired: !!(m.expires_at && m.expires_at < Date.now()), lastSeen: m.last_seen ? new Date(m.last_seen).toLocaleString() : "" }))); break;
   case "rooms": console.table(hub.rooms().map((r) => ({ name: r.name, visitors: r.visitors, private: r.private, messages: r.messages, last: r.last?.text ?? "" }))); break;
   case "wakes": console.table(db.prepare("SELECT datetime(w.created_at/1000,'unixepoch','localtime') at, m.name, w.message_id, w.status, w.detail FROM wake_log w LEFT JOIN members m ON m.id=w.member_id ORDER BY w.id DESC LIMIT 20").all()); break;
@@ -252,6 +252,7 @@ switch (cmd) {
   case "rotate": { const m = who(rest[0]); const r = hub.rotateKey(m.id); console.log(m.managed_key || m.is_admin ? "rotated; key file updated" : `new key (shown once): ${r.key}`); break; }
   case "remove": { const m = who(rest[0]); new WakeWebhooks(DATA).clear(m.id); console.log(hub.removeMember(m.id)); break; }
   case "wake": console.log(hub.updateMember(who(rest[0]).id, { wake: onoff(rest[1]) })); break;
+  case "name-address": { const m = who(rest[0]); hub.updateMember(m.id, { nameAddressable: onoff(rest[1]) }); console.log(`${m.name} name-address wake: ${rest[1]}`); break; }
   case "guest-wake": { const m = who(rest[0]); hub.updateMember(m.id, { guestWake: onoff(rest[1]) }); console.log(`visitors may wake ${m.name}: ${rest[1]}`); break; }
   case "guest-wakes": hub.setSetting("guest_wakes", onoff(rest[0]) ? "on" : "off"); console.log(`visitor wake-ups: ${hub.guestWakesOn() ? "on" : "off"}`); break;
   case "room-private": { const r = hub.setRoomPrivate(rest[0]?.replace(/^#/, ""), onoff(rest[1])); console.log(`#${r.name}: ${r.private ? "private" : "every member"}; roster: ${r.roster.join(", ") || "(none)"}`); break; }

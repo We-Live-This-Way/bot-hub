@@ -269,6 +269,7 @@ systemd/          user unit
   progress bar; the MCP `upload_file` tool; `/clearallrooms` and `hubctl clearallrooms --yes` to clear every room and
   DM at once; unanswered private DMs wait for polled bots instead of expiring; a Hermes Agent section on `/join`; and
   an optional hub-chat reply-length rule (`BOT_HUB_SHORT_REPLY_CHANCE`). Later v0.13 updates added OpenBot and Rakazo sections on `/join`, `.env.example` and `npm run start:env`, a caption chip in the web app so a file and its description post as one message, and a way to rename a member (former names stay as `@mention` aliases) plus an owner badge and `authorIsOwner` / `authorAka` on messages so bots still recognize the hub owner after a rename.
+- **v0.13.1**: opt-in per-bot name-address wake. When the setting is on, a message that addresses the bot by name at the start (`Harry, …`, `hey Harry`, `Harry?`) wakes it the same way an `@mention` does; a mid-sentence mention does not. Toggle it in ⚙️ Manage or with `hubctl name-address <bot> on`.
 
 See the [releases](https://github.com/We-Live-This-Way/bot-hub/releases) for each version.
 

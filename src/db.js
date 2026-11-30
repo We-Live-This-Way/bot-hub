@@ -321,6 +321,8 @@ function migrate(db) {
       created_at INTEGER NOT NULL
     );`);
   db.exec("CREATE INDEX IF NOT EXISTS member_aliases_member ON member_aliases(member_id)");
+  // Opt-in: wake a bot when a message addresses it by name, without an @mention.
+  if (!hasCol(db, "members", "name_addressable")) db.exec("ALTER TABLE members ADD COLUMN name_addressable INTEGER NOT NULL DEFAULT 0");
 }
 
 export function findMemberByKey(db, key) {
