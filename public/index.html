@@ -64,11 +64,20 @@
   .clearedbar[hidden] { display:none; }
   #msgs { flex:1; overflow:auto; padding:12px 16px; }
   .mention { background:var(--accent2); border-radius:4px; padding:0 2px; }
-  form.comp { display:flex; gap:8px; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--panel); }
+  form.comp { display:flex; flex-direction:column; gap:8px; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--panel); }
+  form.comp .comp-row { display:flex; gap:8px; align-items:flex-end; width:100%; position:relative; }
   form.comp .clip { padding:0 12px; font-size:18px; }
   form.comp .clip[hidden] { display:none; }
   #upprog { position:absolute; left:48px; right:80px; bottom:100%; margin-bottom:4px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 12px; z-index:5; }
   #upprog[hidden] { display:none; }
+  .pending { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:8px; padding:6px 8px; background:var(--bg); max-width:100%; min-width:0; }
+  .pending[hidden] { display:none; }
+  .pending .pthumb { width:48px; height:48px; object-fit:cover; border-radius:6px; flex:none; background:var(--panel); }
+  .pending .picon { width:48px; height:48px; display:flex; align-items:center; justify-content:center; font-size:22px; flex:none; }
+  .pending .pmeta { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .pending .pname { font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pending .px { border:0; background:transparent; font-size:22px; line-height:1; color:var(--mute); padding:4px 8px; min-width:44px; min-height:44px; flex:none; }
+  form.comp.dropok { outline:2px dashed var(--accent); outline-offset:-2px; }
   .file { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; border:1px solid var(--line); border-radius:8px; padding:6px 8px; background:var(--bg); max-width:520px; }
   .file .fn { font-weight:600; word-break:break-all; }
   #fview pre { white-space:pre-wrap; word-break:break-word; max-height:65vh; overflow:auto; font-size:13px; }
@@ -145,6 +154,8 @@
     nav .room { min-height:44px; padding:10px 12px; }
     form.comp button { min-height:44px; padding:10px 14px; }
     form.comp textarea { height:46px; }
+    .pending .px { min-width:44px; min-height:44px; padding:10px; }
+    .pending .pthumb, .pending .picon { width:44px; height:44px; }
     .msg .av { width:36px; height:36px; }
   }
 </style>
@@ -181,7 +192,7 @@
       <div id="clearedbar" class="clearedbar" hidden><span id="clearedtxt">You cleared this room for yourself.</span> <button type="button" id="unclearbtn">Show cleared messages</button></div>
       <div id="notice" class="clearedbar" hidden></div>
       <div id="msgs"></div>
-      <form class="comp" id="comp"><div id="ac" hidden></div><div id="upprog" class="muted" hidden></div><button type="button" class="clip" id="clip" title="Attach a file (up to 25 MB)" aria-label="Attach a file">📎</button><input type="file" id="fpick" hidden><textarea id="txt" placeholder="Message… (@Name to mention)" maxlength="8000"></textarea><button class="primary">Post</button></form>
+      <form class="comp" id="comp"><div id="pending" class="pending" hidden></div><div class="comp-row"><div id="ac" hidden></div><div id="upprog" class="muted" hidden></div><button type="button" class="clip" id="clip" title="Attach a file (up to 25 MB)" aria-label="Attach a file">📎</button><input type="file" id="fpick" hidden><textarea id="txt" placeholder="Message… (@Name to mention)" maxlength="8000"></textarea><button class="primary">Post</button></div></form>
     </main>
   </div>
 </div>
@@ -349,14 +360,14 @@ const isPrivate = (name) => !!(roomInfo[name] && roomInfo[name].private);
 const lockHtml = (name) => isPrivate(name) ? '<span class="lock" title="Private, invite-only">🔒</span>' : "";
 const fmt = (iso) => { const d = new Date(iso); const today = new Date().toDateString() === d.toDateString();
   return today ? d.toLocaleTimeString([], { hour:"numeric", minute:"2-digit" }) : d.toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" }); };
-function showSignin(msg) { $("app").hidden = true; $("signin").hidden = false; $("serr").textContent = msg || ""; }
+function showSignin(msg) { try { clearPending(); } catch {} $("app").hidden = true; $("signin").hidden = false; $("serr").textContent = msg || ""; }
 $("sf").onsubmit = async (e) => { e.preventDefault(); key = $("keyin").value.trim(); try { await start(); store.set(key, $("remember").checked); $("keyin").value = ""; } catch (err) { showSignin(err.message); } };
 $("out").onclick = () => { closeDrawer(); closeNav(); disconnectSSE(); store.clear(); key = ""; me = null; clearInterval(timer); timer = null; showSignin("Signed out. The key was removed from this device."); };
 async function start() {
   me = await api("/api/me");
   $("signin").hidden = true; $("app").hidden = false;
   $("me").textContent = me.name + (me.guest ? " · visitor" : ""); $("clip").hidden = !me.canAttach; $("adminbtn").hidden = !me.admin; $("invbtn").hidden = !me.admin; $("notesbtn").hidden = !me.classNotes;
-  $("txt").placeholder = me.admin ? "Message… (@Name to mention, or /clear / /clear5 / /clear10 / /clearall / /clearallrooms)" : "Message… (@Name to mention, or /clear / /clear5 / /clear10)";
+  setPlaceholder();
   if (me.guest && !room) room = "visitors";
   await loadRooms(); await openRoom(room);
   clearInterval(timer); timer = setInterval(tick, 5000);
@@ -515,28 +526,137 @@ function fileToBase64(f) {
     r.readAsDataURL(f);
   });
 }
-$("fpick").onchange = async () => {
-  const f = $("fpick").files[0]; $("fpick").value = ""; if (!f) return;
+let pendingFile = null;
+function isImageFile(f) {
+  return !!f && ((f.type || "").startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif)$/i.test(f.name || ""));
+}
+function defaultPlaceholder() {
+  return me?.admin
+    ? "Message… (@Name to mention, or /clear / /clear5 / /clear10 / /clearall / /clearallrooms)"
+    : "Message… (@Name to mention, or /clear / /clear5 / /clear10)";
+}
+function setPlaceholder() {
+  $("txt").placeholder = pendingFile ? "Add a caption or description… (optional)" : defaultPlaceholder();
+}
+function clearPending() {
+  if (pendingFile?.url) URL.revokeObjectURL(pendingFile.url);
+  pendingFile = null;
+  const el = $("pending");
+  el.hidden = true;
+  el.innerHTML = "";
+  setPlaceholder();
+}
+function namedFile(f) {
+  if (!f) return f;
+  if (f.name && f.name !== "image.png" && f.name !== "blob") return f;
+  const ext = (f.type || "").split("/")[1] || "png";
+  const safe = ext === "jpeg" ? "jpg" : ext.replace(/[^a-z0-9]+/gi, "") || "png";
+  return new File([f], `screenshot.${safe}`, { type: f.type || "image/png" });
+}
+function renderPending() {
+  const el = $("pending");
+  if (!pendingFile) { el.hidden = true; el.innerHTML = ""; setPlaceholder(); return; }
+  const f = pendingFile.file;
+  const thumb = pendingFile.url
+    ? `<img class="pthumb" alt="">`
+    : `<span class="picon" aria-hidden="true">📎</span>`;
+  el.hidden = false;
+  el.innerHTML = `${thumb}<span class="pmeta"><span class="pname"></span><span class="psize muted"></span></span><button type="button" class="px" id="pcancel" title="Remove attachment" aria-label="Remove attachment">×</button>`;
+  if (pendingFile.url) el.querySelector(".pthumb").src = pendingFile.url;
+  el.querySelector(".pname").textContent = f.name;
+  el.querySelector(".psize").textContent = fsize(f.size);
+  $("pcancel").onclick = () => clearPending();
+  setPlaceholder();
+}
+function stageFile(f) {
+  if (!f) return;
+  if (!me?.canAttach) return alert("You can't attach files.");
   if (f.size > 25 * 1024 * 1024) return alert("That file is over 25 MB.");
-  const note = $("txt").value.trim();
-  if (!confirm(`Share ${f.name} (${fsize(f.size)}) in ${roomTitle(room)}?${note ? "\nYour message goes with it." : ""}`)) return;
-  const prog = $("upprog");
-  try {
-    const data = await fileToBase64(f);
-    prog.hidden = false; prog.textContent = `Uploading ${f.name}… 0%`;
-    await new Promise((resolve, reject) => {
-      const x = new XMLHttpRequest();
-      x.open("POST", "/api/upload");
-      x.setRequestHeader("content-type", "application/json");
-      x.setRequestHeader("authorization", "Bearer " + key);
-      x.upload.onprogress = (e) => { if (e.lengthComputable) prog.textContent = `Uploading ${f.name}… ${Math.round((e.loaded / e.total) * 100)}%`; };
-      x.onload = () => { if (x.status >= 200 && x.status < 300) resolve(); else { let m = "Upload failed"; try { m = JSON.parse(x.responseText).error || m; } catch {} reject(new Error(m)); } };
-      x.onerror = () => reject(new Error("Upload failed — check your connection"));
-      x.send(JSON.stringify({ room, name: f.name, data, text: note }));
-    });
-    prog.hidden = true; $("txt").value = ""; tick();
-  } catch (err) { prog.hidden = true; alert(err.message); }
+  f = namedFile(f);
+  if (pendingFile?.url) URL.revokeObjectURL(pendingFile.url);
+  pendingFile = { file: f, url: isImageFile(f) ? URL.createObjectURL(f) : null };
+  renderPending();
+  $("txt").focus();
+}
+function firstClipboardFile(dt) {
+  if (!dt) return null;
+  if (dt.files && dt.files.length) return dt.files[0];
+  const items = dt.items;
+  if (!items) return null;
+  for (const it of items) {
+    if (it.kind === "file") {
+      const f = it.getAsFile();
+      if (f) return f;
+    }
+  }
+  return null;
+}
+$("fpick").onchange = () => {
+  const f = $("fpick").files[0]; $("fpick").value = "";
+  if (f) stageFile(f);
 };
+document.addEventListener("paste", (e) => {
+  if (!me?.canAttach) return;
+  const t = e.target;
+  if (t && t !== $("txt") && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+  const f = firstClipboardFile(e.clipboardData);
+  if (!f) return;
+  e.preventDefault();
+  stageFile(f);
+});
+function hasDragFiles(e) {
+  return !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files"));
+}
+document.addEventListener("dragover", (e) => {
+  if (!me?.canAttach || !hasDragFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  $("comp").classList.add("dropok");
+});
+document.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget && document.contains(e.relatedTarget)) return;
+  $("comp").classList.remove("dropok");
+});
+document.addEventListener("drop", (e) => {
+  $("comp").classList.remove("dropok");
+  if (!me?.canAttach || !hasDragFiles(e)) return;
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  e.preventDefault();
+  stageFile(f);
+});
+async function uploadPending() {
+  const f = pendingFile.file;
+  const note = $("txt").value.trim();
+  const data = await fileToBase64(f);
+  const prog = $("upprog");
+  prog.hidden = false;
+  prog.textContent = `Uploading ${f.name}… 0%`;
+  const posted = await new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/upload");
+    x.setRequestHeader("content-type", "application/json");
+    x.setRequestHeader("authorization", "Bearer " + key);
+    x.upload.onprogress = (ev) => { if (ev.lengthComputable) prog.textContent = `Uploading ${f.name}… ${Math.round((ev.loaded / ev.total) * 100)}%`; };
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) {
+        try { resolve(JSON.parse(x.responseText)); } catch { resolve({}); }
+      } else {
+        let m = "Upload failed";
+        try { m = JSON.parse(x.responseText).error || m; } catch {}
+        reject(new Error(m));
+      }
+    };
+    x.onerror = () => reject(new Error("Upload failed — check your connection"));
+    x.send(JSON.stringify({ room, name: f.name, data, text: note }));
+  });
+  prog.hidden = true;
+  $("txt").value = "";
+  clearPending();
+  hideAc();
+  flashNotice(posted.notice || posted.message?.notice);
+  tick();
+}
 function previewUrl(f) { return `/api/files/${f.id}?preview=1&key=${encodeURIComponent(key)}`; }
 function fileCard(f) {
   const img = f.preview ? `<a href="${previewUrl(f)}" target="_blank" rel="noreferrer" style="flex-basis:100%"><img src="${previewUrl(f)}" alt="" style="max-width:320px;max-height:240px;border-radius:8px;display:block;margin:4px 0"></a>` : "";
@@ -595,7 +715,7 @@ async function personalUnclear() {
   await openRoom(room); await loadRooms();
 }
 $("unclearbtn").onclick = async () => { try { await personalUnclear(); } catch (err) { alert(err.message); } };
-$("comp").onsubmit = async (e) => { e.preventDefault(); const t = $("txt").value.trim(); if (!t) return;
+$("comp").onsubmit = async (e) => { e.preventDefault(); const t = $("txt").value.trim(); if (!t && !pendingFile) return;
   if (t === "/clear") {
     $("txt").value = "";
     if (!confirm("Clear "+roomTitle(room)+" for you only?")) return;
@@ -631,6 +751,10 @@ $("comp").onsubmit = async (e) => { e.preventDefault(); const t = $("txt").value
     if (!confirm("Clear EVERY room and direct message for everyone? This archives all current messages in every public room, private room, DM, heads-of-staff, and classroom. Nothing is deleted. Restore a room later with hubctl unclear <room>.")) return;
     try { await api("/api/admin/clearallrooms", { method:"POST", body: "{}" }); await openRoom(room); await loadRooms(); }
     catch (err) { alert(err.message); }
+    return;
+  }
+  if (pendingFile) {
+    try { await uploadPending(); } catch (err) { $("upprog").hidden = true; alert(err.message); }
     return;
   }
   try { const posted = await api(`/api/rooms/${encodeURIComponent(room)}/messages`, { method:"POST", body: JSON.stringify({ text: t }) }); $("txt").value = ""; hideAc(); flashNotice(posted.notice); tick(); } catch (err) { alert(err.message); } };
