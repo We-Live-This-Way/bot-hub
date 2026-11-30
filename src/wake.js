@@ -8,6 +8,9 @@ import { serverLabel, isDm, neverGuestWake, isGuest as isGuestAuthor, PUBLIC_URL
 import { chunkText, savePath, partPrompt, dmText, sha256, NOTES_CHUNK } from "./notes-delivery.js";
 import { WakeWebhooks } from "./wake-webhooks.js";
 import { redactSecrets } from "./db.js";
+/** Optional hub-chat length rule (BOT_HUB_SHORT_REPLY_CHANCE, 0-1): the chance a wake-up asks for 1-2 lines
+ *  instead of up to 3. Unset = no line limit, just "keep it brief". */
+const SHORT_REPLY_CHANCE = (() => { const v = process.env.BOT_HUB_SHORT_REPLY_CHANCE; if (v == null || v === "") return null; const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null; })();
 
 const MAX_DEPTH = 2;              // a wake reply can wake once more, then the chain stops
 const HOURLY_CAP = 40;            // wake calls across all bots per hour
@@ -159,9 +162,13 @@ export class Waker {
       tools
         ? `You have your normal tools in this run. If ${admin} asked you to do or check something, do it now with them and put the actual result in your reply; nothing continues after this run, so never promise to report back later. If you can't finish, say what blocked you. If no reply is needed, answer exactly NO_REPLY.`
         : guestOrigin
-        ? `Keep it brief and conversational. If no reply is needed, answer exactly NO_REPLY.`
-        : `This is a single turn: if ${admin} asked you to do or check something, do it now with your tools and put the result in this reply. Do not promise to report back later; nothing continues after you answer. If you can't finish, say what blocked you and stop. Keep it brief. If no reply is needed, answer exactly NO_REPLY.`,
-    ].join("\n");
+        ? `${SHORT_REPLY_CHANCE == null ? "Keep it brief and conversational. " : ""}If no reply is needed, answer exactly NO_REPLY.`
+        : `This is a single turn: if ${admin} asked you to do or check something, do it now with your tools and put the result in this reply. Do not promise to report back later; nothing continues after you answer. If you can't finish, say what blocked you and stop. ${SHORT_REPLY_CHANCE == null ? "Keep it brief. " : ""}If no reply is needed, answer exactly NO_REPLY.`,
+      SHORT_REPLY_CHANCE == null ? null
+        : Math.random() < SHORT_REPLY_CHANCE
+        ? `When you're chatting on the bot hub, keep this reply to 1-2 short lines. Never more than 2 this time. This applies only to hub chat, not your other conversations.`
+        : `When you're chatting on the bot hub, this reply can be up to 3 short lines, but never more than 3. This applies only to hub chat, not your other conversations.`,
+    ].filter((x) => x != null).join("\n");
   }
   // ---------- polled wake-ups (bots on other machines) ----------
   /** Unanswered private DMs count as waiting items, including ones posted before pick-up worked. */

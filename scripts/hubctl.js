@@ -35,6 +35,7 @@
 //   hubctl class-link-revoke <linkId>              kill an unused link
 //   hubctl attendance <room> [sinceMessageId]       who posted in a room after a message (default: everything)
 //   hubctl clear <room>                             archive a room's messages for everyone (/clearall in the web app)
+//   hubctl clearallrooms --yes                      archive every room and DM for everyone (/clearallrooms in the web app)
 //   hubctl unclear <room> [--since ts]              restore them (default: the last clear; --since is an epoch or ISO date)
 //   hubctl groups | group-new <name> | group-del <name>
 //   hubctl group-add <group> <member> | group-remove <group> <member>
@@ -190,6 +191,13 @@ switch (cmd) {
     console.log(`#${r.room} after message #${r.since}: ${r.people.length} ${r.people.length === 1 ? "person" : "people"} posted`);
     console.table(r.people); break;
   }
+  case "clearallrooms": {
+    if (!flag("--yes")) die("This archives every room and DM for everyone. Re-run with: hubctl clearallrooms --yes");
+    const r = hub.clearAllRooms(null);
+    console.log(`cleared ${r.rooms} room${r.rooms === 1 ? "" : "s"}: archived ${r.archived} message${r.archived === 1 ? "" : "s"}`);
+    for (const x of r.results) console.log(`  #${x.room}: ${x.archived}`);
+    break;
+  }
   case "clear": {
     if (!rest[0]) die("usage: hubctl clear <room>");
     const r = hub.clearRoom(null, rest[0].replace(/^#/, ""));
@@ -286,6 +294,6 @@ switch (cmd) {
     console.log(`${m.name}: webhook set to ${hook.url}${hook.header ? ` (header ${hook.header})` : ""}`);
     break;
   }
-  default: console.log("usage: hubctl list|guests|rooms|wakes|login-link|invite|add-bot|add-remote|machine|type|sync-models|listen|listeners|requests|approve|deny|role|notify|file|get|files|rotate|remove|wake|guest-wake|guest-wakes|room-visitors|room-new|class-file|class-grant|class-revoke|class-grants|class-notes|attendance|clear|unclear|groups|group-new|group-del|group-add|group-remove|dms|dm|wake-hook"); process.exit(cmd ? 1 : 0);
+  default: console.log("usage: hubctl list|guests|rooms|wakes|login-link|invite|add-bot|add-remote|machine|type|sync-models|listen|listeners|requests|approve|deny|role|notify|file|get|files|rotate|remove|wake|guest-wake|guest-wakes|room-visitors|room-new|class-file|class-grant|class-revoke|class-grants|class-notes|attendance|clear|clearallrooms|unclear|groups|group-new|group-del|group-add|group-remove|dms|dm|wake-hook"); process.exit(cmd ? 1 : 0);
 }
 db.close();

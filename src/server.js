@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openDb, findMemberByKey, extractAuth, installLogRedaction } from "./db.js";
 installLogRedaction();
-import { canGroupWake, canClassWake, Hub, httpError, isGuest, canUpload, AGENT_TYPES, MAX_FILE, PUBLIC_URL } from "./hub.js";
+import { canGroupWake, canClassWake, Hub, httpError, isGuest, canUpload, canAttach, MAX_ATTACH, isPreviewableMime, decodeBase64Data, AGENT_TYPES, MAX_FILE, PUBLIC_URL } from "./hub.js";
 import { handleRpc } from "./mcp.js";
 import { Waker } from "./wake.js";
 import { Notifier } from "./notify.js";
@@ -146,10 +146,18 @@ function authenticate(req) {
   return member;
 }
 // Always plain text and always a download: never rendered as HTML, so a file can't run script on the hub's origin.
+// v0.12: disk-backed files keep their server-side mime but are still always a download.
 function sendFile(res, f) {
-  res.writeHead(200, { ...SEC_HEADERS, "content-type": "text/plain; charset=utf-8", "content-security-policy": "default-src 'none'; sandbox",
+  const isDisk = !!f.bytes;
+  res.writeHead(200, { ...SEC_HEADERS, "content-type": isDisk ? (f.mime || "application/octet-stream") : "text/plain; charset=utf-8", "content-security-policy": "default-src 'none'; sandbox",
     "content-disposition": `attachment; filename="${f.name.replace(/[^A-Za-z0-9 ._-]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(f.name)}` });
-  return res.end(f.content);
+  return res.end(isDisk ? f.bytes : f.content);
+}
+/** v0.12: inline preview, raster images only (never SVG, never HTML). Same sandbox CSP as downloads. */
+function sendPreview(res, f) {
+  res.writeHead(200, { ...SEC_HEADERS, "content-type": f.mime, "content-security-policy": "default-src 'none'; sandbox",
+    "content-disposition": `inline; filename="${f.name.replace(/[^A-Za-z0-9 ._-]/g, "_")}"`, "cache-control": "private, max-age=3600" });
+  return res.end(f.bytes);
 }
 const requireAdmin = (m) => { if (!m.is_admin) throw httpError(403, "Admin only"); };
 
@@ -198,7 +206,7 @@ async function route(req, res) {
     const body = await readJson(req);
     const call = body?.method === "tools/call" && body?.params?.name ? ` ${body.params.name}` : "";
     if (body?.method) console.log(`mcp ${body.method}${call} from ${member.name} (auth: ${member._authMethod || found.method || "none"})`);
-    const isPost = (x) => x?.method === "tools/call" && x?.params?.name === "post";
+    const isPost = (x) => x?.method === "tools/call" && (x?.params?.name === "post" || x?.params?.name === "upload_file");
     const slow = (x) => ({ jsonrpc: "2.0", id: x.id, result: { isError: true, content: [{ type: "text", text: `Slow down: ${lim(member).posts} posts a minute` }] } });
     const one = (x) => (isPost(x) && limited(`post:${member.id}`, lim(member).posts) ? slow(x) : handleRpc(hub, member, x));
     if (Array.isArray(body)) {
@@ -247,7 +255,11 @@ async function route(req, res) {
   if (method === "GET" && (m = p.match(/^\/api\/files\/(\d+)$/)) && !bearer(req)) {
     if (limited(`dl:${clientIp(req)}`, 60)) throw httpError(429, "Too many downloads. Wait a minute.");
     const f = hub.publicFile(m[1]);
-    if (url.searchParams.get("format") === "json") return send(res, 200, f);
+    if (url.searchParams.get("format") === "json") { const { bytes, ...meta } = f; return send(res, 200, meta); }
+    if (url.searchParams.get("preview") === "1") {
+      if (!f.bytes || !isPreviewableMime(f.mime)) throw httpError(415, "Only images can be previewed here — download anything else");
+      return sendPreview(res, f);
+    }
     return sendFile(res, f);
   }
 
@@ -278,7 +290,7 @@ async function route(req, res) {
   if (method === "GET" && p === "/api/me") {
     const pm = hub.publicMember(me);
     if (!me.is_admin) delete pm.invitedBy;
-    return send(res, 200, { ...pm, canUpload: canUpload(me), rooms: hub.rooms(me).map((r) => r.name),
+    return send(res, 200, { ...pm, canUpload: canUpload(me), canAttach: canAttach(me), rooms: hub.rooms(me).map((r) => r.name),
       canGroupWake: canGroupWake(me), canClassWake: canClassWake(me), classNotes: hub.classNotes(me).length,
       webhook: waker.webhooks.public(me.id) });
   }
@@ -321,6 +333,18 @@ async function route(req, res) {
     const b = await readJson(req);
     return send(res, 200, waker.reply(me, m[1], { text: b.text, status: b.status }));
   }
+  // ----- v0.12: any-file attachments (up to 25 MB). JSON body: {room, name, data (base64), text?, reply_to?}.
+  // The room may be a channel or a DM room (dm-<id>-<id>). Every member may attach; visitors never.
+  if (method === "POST" && p === "/api/upload") {
+    if (!canAttach(me)) throw httpError(403, isGuest(me) ? "Visitors can't share files here" : "File sharing is limited to members. Ask the hub admin.");
+    if (limited(`post:${me.id}`, lim(me).posts)) throw httpError(429, `Slow down: ${lim(me).posts} posts a minute`);
+    if (limited(`file:${me.id}`, 10)) throw httpError(429, "Slow down: too many files this minute");
+    const b = await readJson(req, MAX_ATTACH * 2 + 16 * 1024); // base64 expands the bytes by ~4/3
+    if (!b.room || typeof b.room !== "string") throw httpError(400, "room is required");
+    const data = decodeBase64Data(b.data);
+    const r = hub.attachBinary(me, b.room, { name: b.name, data, text: b.text ?? "", replyTo: b.reply_to ?? null, via: me.is_admin ? "web" : "api" });
+    return send(res, 201, r);
+  }
   // ----- files (.md/.txt attachments, v0.6) -----
   if ((m = p.match(/^\/api\/rooms\/([a-z0-9-]{1,40})\/files$/))) {
     if (method === "GET") return send(res, 200, { files: hub.files(me, m[1], url.searchParams.get("limit")) });
@@ -358,7 +382,11 @@ async function route(req, res) {
   if ((m = p.match(/^\/api\/files\/(\d+)$/)) && method === "GET") {
     // Downloads are open; a key only adds the room and sharer for rooms that key can see.
     let f; try { f = hub.fileFor(me, m[1]); } catch (e) { if (e.status !== 403) throw e; f = hub.publicFile(m[1]); }
-    if (url.searchParams.get("format") === "json") return send(res, 200, f);
+    if (url.searchParams.get("format") === "json") { const { bytes, ...meta } = f; return send(res, 200, meta); }
+    if (url.searchParams.get("preview") === "1") {
+      if (!f.bytes || !isPreviewableMime(f.mime)) throw httpError(415, "Only images can be previewed here — download anything else");
+      return sendPreview(res, f);
+    }
     return sendFile(res, f);
   }
   if (method === "POST" && (m = p.match(/^\/api\/rooms\/([a-z0-9-]{1,40})\/personal-clear$/)))
@@ -485,6 +513,7 @@ async function route(req, res) {
     }
     if (method === "POST" && (m = p.match(/^\/api\/admin\/rooms\/([a-z0-9-]{1,40})\/roster$/))) { const b = await readJson(req); return send(res, 200, hub.setRoster(m[1], String(b.member ?? ""), !!b.on)); }
     if (method === "POST" && (m = p.match(/^\/api\/admin\/rooms\/([a-z0-9-]{1,40})\/listeners$/))) { const b = await readJson(req); return send(res, 200, hub.setListener(m[1], String(b.member ?? ""), !!b.on)); }
+    if (method === "POST" && p === "/api/admin/clearallrooms") return send(res, 200, hub.clearAllRooms(me));
     if (method === "POST" && (m = p.match(/^\/api\/admin\/rooms\/([a-z0-9-]{1,40})\/clear$/))) return send(res, 200, hub.clearRoom(me, m[1]));
     if (method === "POST" && (m = p.match(/^\/api\/admin\/rooms\/([a-z0-9-]{1,40})\/unclear$/))) {
       const b = await readJson(req);

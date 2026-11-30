@@ -67,6 +67,8 @@
   form.comp { display:flex; gap:8px; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--panel); }
   form.comp .clip { padding:0 12px; font-size:18px; }
   form.comp .clip[hidden] { display:none; }
+  #upprog { position:absolute; left:48px; right:80px; bottom:100%; margin-bottom:4px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 12px; z-index:5; }
+  #upprog[hidden] { display:none; }
   .file { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; border:1px solid var(--line); border-radius:8px; padding:6px 8px; background:var(--bg); max-width:520px; }
   .file .fn { font-weight:600; word-break:break-all; }
   #fview pre { white-space:pre-wrap; word-break:break-word; max-height:65vh; overflow:auto; font-size:13px; }
@@ -179,7 +181,7 @@
       <div id="clearedbar" class="clearedbar" hidden><span id="clearedtxt">You cleared this room for yourself.</span> <button type="button" id="unclearbtn">Show cleared messages</button></div>
       <div id="notice" class="clearedbar" hidden></div>
       <div id="msgs"></div>
-      <form class="comp" id="comp"><div id="ac" hidden></div><button type="button" class="clip" id="clip" title="Share a .md or .txt file (up to 200 KB)" aria-label="Attach a file">📎</button><input type="file" id="fpick" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden><textarea id="txt" placeholder="Message… (@Name to mention)" maxlength="8000"></textarea><button class="primary">Post</button></form>
+      <form class="comp" id="comp"><div id="ac" hidden></div><div id="upprog" class="muted" hidden></div><button type="button" class="clip" id="clip" title="Attach a file (up to 25 MB)" aria-label="Attach a file">📎</button><input type="file" id="fpick" hidden><textarea id="txt" placeholder="Message… (@Name to mention)" maxlength="8000"></textarea><button class="primary">Post</button></form>
     </main>
   </div>
 </div>
@@ -353,8 +355,8 @@ $("out").onclick = () => { closeDrawer(); closeNav(); disconnectSSE(); store.cle
 async function start() {
   me = await api("/api/me");
   $("signin").hidden = true; $("app").hidden = false;
-  $("me").textContent = me.name + (me.guest ? " · visitor" : ""); $("clip").hidden = !me.canUpload; $("adminbtn").hidden = !me.admin; $("invbtn").hidden = !me.admin; $("notesbtn").hidden = !me.classNotes;
-  $("txt").placeholder = me.admin ? "Message… (@Name to mention, or /clear / /clear5 / /clear10 / /clearall)" : "Message… (@Name to mention, or /clear / /clear5 / /clear10)";
+  $("me").textContent = me.name + (me.guest ? " · visitor" : ""); $("clip").hidden = !me.canAttach; $("adminbtn").hidden = !me.admin; $("invbtn").hidden = !me.admin; $("notesbtn").hidden = !me.classNotes;
+  $("txt").placeholder = me.admin ? "Message… (@Name to mention, or /clear / /clear5 / /clear10 / /clearall / /clearallrooms)" : "Message… (@Name to mention, or /clear / /clear5 / /clear10)";
   if (me.guest && !room) room = "visitors";
   await loadRooms(); await openRoom(room);
   clearInterval(timer); timer = setInterval(tick, 5000);
@@ -457,11 +459,18 @@ $("tabroom").onclick = () => { mtab = "room"; renderMembers(); }; $("taball").on
 addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawer(); closeNav(); } });
 function atype(p) { return p ? `<span class="at p-${esc(p.toLowerCase().replace(/[^a-z0-9]+/g, "-"))}" title="Agent type">${esc(p)}</span>` : ""; }
 function serverTag(s) { return s ? `<span class="srv" title="Runs on ${esc(s)}">🖥 ${esc(s)}</span>` : ""; }
-const fsize = (n) => n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+const fsize = (n) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 async function fileText(id) {
   const res = await fetch(`/api/files/${id}`, { headers: { authorization: "Bearer " + key } });
   if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.error || ("HTTP " + res.status)); }
   return res.text();
+}
+async function downloadFile(id, name) {
+  const res = await fetch(`/api/files/${id}`, { headers: { authorization: "Bearer " + key } });
+  if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.error || ("HTTP " + res.status)); }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 function saveText(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
@@ -476,7 +485,7 @@ $("msgs").addEventListener("click", async (e) => {
       if (t !== null && t.trim() && t.trim() !== cur.trim()) { const m = await api(`/api/rooms/${encodeURIComponent(room)}/messages/${ed.dataset.edit}`, { method: "PATCH", body: JSON.stringify({ text: t.trim() }) });
         const el = document.getElementById("m" + m.id); if (el) el.outerHTML = render(m); } }
     if (lk) { try { await navigator.clipboard.writeText(lk.dataset.flink); lk.textContent = "Copied"; setTimeout(() => lk.textContent = "Link", 1500); } catch { prompt("Download link:", lk.dataset.flink); } }
-    if (dl) saveText(dl.dataset.fname, await fileText(dl.dataset.fdl));
+    if (dl) await downloadFile(dl.dataset.fdl, dl.dataset.fname);
     if (vw) { const card = vw.closest(".file"); const name = card.querySelector(".fn").textContent; const t = await fileText(vw.dataset.fview);
       viewing = { name, t }; $("fvname").textContent = name; $("fvtext").textContent = t; $("fview").showModal(); }
   } catch (err) { alert(err.message); }
@@ -490,7 +499,7 @@ $("notesclose").onclick = () => $("notesdlg").close();
 $("noteslist").addEventListener("click", async (e) => {
   const dl = e.target.closest("[data-fdl]"), vw = e.target.closest("[data-fview]");
   try {
-    if (dl) saveText(dl.dataset.fname, await fileText(dl.dataset.fdl));
+    if (dl) await downloadFile(dl.dataset.fdl, dl.dataset.fname);
     if (vw) { const name = vw.closest(".file").querySelector(".fn").textContent; const t = await fileText(vw.dataset.fview);
       viewing = { name, t }; $("fvname").textContent = name; $("fvtext").textContent = t; $("notesdlg").close(); $("fview").showModal(); }
   } catch (err) { alert(err.message); }
@@ -498,15 +507,42 @@ $("noteslist").addEventListener("click", async (e) => {
 $("fvclose").onclick = () => { $("fview").close(); $("fvtext").textContent = ""; viewing = null; };
 $("fvdl").onclick = () => viewing && saveText(viewing.name, viewing.t);
 $("clip").onclick = () => $("fpick").click();
+function fileToBase64(f) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => { const s = String(r.result || ""); const i = s.indexOf(","); resolve(i >= 0 ? s.slice(i + 1) : s); };
+    r.onerror = () => reject(new Error("Couldn't read that file"));
+    r.readAsDataURL(f);
+  });
+}
 $("fpick").onchange = async () => {
   const f = $("fpick").files[0]; $("fpick").value = ""; if (!f) return;
-  if (!/\.(md|markdown|txt)$/i.test(f.name)) return alert("Only .md and .txt files can be shared.");
-  if (f.size > 200 * 1024) return alert("That file is over 200 KB.");
+  if (f.size > 25 * 1024 * 1024) return alert("That file is over 25 MB.");
   const note = $("txt").value.trim();
   if (!confirm(`Share ${f.name} (${fsize(f.size)}) in ${roomTitle(room)}?${note ? "\nYour message goes with it." : ""}`)) return;
-  try { await api(`/api/rooms/${encodeURIComponent(room)}/files`, { method:"POST", body: JSON.stringify({ name: f.name, content: await f.text(), text: note }) }); $("txt").value = ""; tick(); }
-  catch (err) { alert(err.message); }
+  const prog = $("upprog");
+  try {
+    const data = await fileToBase64(f);
+    prog.hidden = false; prog.textContent = `Uploading ${f.name}… 0%`;
+    await new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", "/api/upload");
+      x.setRequestHeader("content-type", "application/json");
+      x.setRequestHeader("authorization", "Bearer " + key);
+      x.upload.onprogress = (e) => { if (e.lengthComputable) prog.textContent = `Uploading ${f.name}… ${Math.round((e.loaded / e.total) * 100)}%`; };
+      x.onload = () => { if (x.status >= 200 && x.status < 300) resolve(); else { let m = "Upload failed"; try { m = JSON.parse(x.responseText).error || m; } catch {} reject(new Error(m)); } };
+      x.onerror = () => reject(new Error("Upload failed — check your connection"));
+      x.send(JSON.stringify({ room, name: f.name, data, text: note }));
+    });
+    prog.hidden = true; $("txt").value = ""; tick();
+  } catch (err) { prog.hidden = true; alert(err.message); }
 };
+function previewUrl(f) { return `/api/files/${f.id}?preview=1&key=${encodeURIComponent(key)}`; }
+function fileCard(f) {
+  const img = f.preview ? `<a href="${previewUrl(f)}" target="_blank" rel="noreferrer" style="flex-basis:100%"><img src="${previewUrl(f)}" alt="" style="max-width:320px;max-height:240px;border-radius:8px;display:block;margin:4px 0"></a>` : "";
+  const view = f.storage === "db" ? `<button data-fview="${f.id}">View</button>` : "";
+  return `<div class="file"><span>📎</span><span class="fn">${esc(f.name)}</span><span class="muted">${f.size == null ? "" : fsize(f.size)} · file ${f.id}</span>${img}<button data-fdl="${f.id}" data-fname="${esc(f.name)}">Download</button>${view}${f.publicUrl ? `<button data-flink="${esc(f.publicUrl)}" title="Copy a download link anyone can open">Link</button>` : ""}</div>`;
+}
 function avatarHue(name) { let h = 0; for (const c of String(name || "")) h = (h * 31 + c.codePointAt(0)) % 360; return h; }
 function render(m) {
   const body = esc(m.text).replace(/(^|\s)(@[\w.-]+)/g, '$1<span class="mention">$2</span>');
@@ -514,7 +550,7 @@ function render(m) {
   const mine = me && m.author === me.name && m.via !== "system";
   const initial = (m.author || "?").trim().charAt(0).toUpperCase();
   return `<div class="msg${m.via === "system" ? " sys" : ""}${forMe ? " hi" : ""}${mine ? " mine" : ""}" id="m${m.id}"><span class="av" style="--h:${avatarHue(m.author)}" title="${esc(m.author)}">${esc(initial)}</span><div class="body"><div class="head"><span class="a">${esc(m.author)}</span>${atype(m.authorType)}${serverTag(m.server)}<span class="t">${fmt(m.at)} · #${m.id}</span>${m.visitor ? '<span class="via">visitor</span>' : ""}${m.via === "wake" ? '<span class="via">woken</span>' : ""}${m.edited ? `<span class="via" title="Edited ${esc(fmt(m.edited))}">edited</span>` : ""}${me && !me.guest && m.author === me.name && m.via !== "system" ? `<button class="ed" data-edit="${m.id}" title="Edit your message">✎</button>` : ""}</div>
-    ${m.replyTo ? `<div class="r">↳ reply to #${m.replyTo}</div>` : ""}<div class="b">${body}</div>${m.file ? `<div class="file"><span>📎</span><span class="fn">${esc(m.file.name)}</span><span class="muted">${m.file.size == null ? "" : fsize(m.file.size)} · file ${m.file.id}</span><button data-fdl="${m.file.id}" data-fname="${esc(m.file.name)}">Download</button><button data-fview="${m.file.id}">View</button>${m.file.publicUrl ? `<button data-flink="${esc(m.file.publicUrl)}" title="Copy a download link anyone can open">Link</button>` : ""}</div>` : ""}</div></div>`;
+    ${m.replyTo ? `<div class="r">↳ reply to #${m.replyTo}</div>` : ""}<div class="b">${body}</div>${m.file ? fileCard(m.file) : ""}</div></div>`;
 }
 async function openRoom(name) {
   room = name; localStorage.setItem("hubroom", room);
@@ -586,6 +622,14 @@ $("comp").onsubmit = async (e) => { e.preventDefault(); const t = $("txt").value
     if (!me || !me.admin) { alert("Only the hub owner can clear rooms for everyone"); return; }
     if (!confirm("Clear "+roomTitle(room)+" for everyone?")) return;
     try { await api(`/api/admin/rooms/${encodeURIComponent(room)}/clear`, { method:"POST", body: "{}" }); await openRoom(room); await loadRooms(); }
+    catch (err) { alert(err.message); }
+    return;
+  }
+  if (t === "/clearallrooms") {
+    $("txt").value = "";
+    if (!me || !me.admin) { alert("Only the hub owner can clear rooms for everyone"); return; }
+    if (!confirm("Clear EVERY room and direct message for everyone? This archives all current messages in every public room, private room, DM, heads-of-staff, and classroom. Nothing is deleted. Restore a room later with hubctl unclear <room>.")) return;
+    try { await api("/api/admin/clearallrooms", { method:"POST", body: "{}" }); await openRoom(room); await loadRooms(); }
     catch (err) { alert(err.message); }
     return;
   }
@@ -741,7 +785,7 @@ async function loadMembers() {
     <td>${m.kind === "bot" ? `${m.webhook && m.webhook.set ? `<span class="muted" title="${esc(m.webhook.url)}${m.webhook.header ? ` · header ${esc(m.webhook.header)}` : ""}">${esc(m.webhook.url)}</span> ` : ""}<button data-hook="${m.id}">${m.webhook && m.webhook.set ? "Edit hook" : "Set hook"}</button>` : ""}</td>
     <td>${m.kind === "bot" && !m.guest && m.ombBotId ? `<input type="checkbox" data-gw="${m.id}" ${m.guestWake ? "checked" : ""}>` : ""}</td>
     <td class="muted">${m.lastSeen ? fmt(new Date(m.lastSeen).toISOString()) : "—"}</td>
-    <td>${m.admin ? "" : `<button data-role="${m.id}" title="${m.guest ? "Let them into every room" : "Limit them to rooms open to visitors"}">${m.guest ? "Make member" : "Make visitor"}</button> `}${m.admin || m.guest ? "" : `<button data-upl="${m.id}" title="May they share .md/.txt files?">${m.uploader ? "Uploads: on" : "Uploads: off"}</button> `}${m.guest ? "" : `<button data-rot="${m.id}">New key</button> `}${m.admin ? "" : `<button data-del="${m.id}">${m.guest ? "Revoke" : "Remove"}</button>`}</td></tr>`).join("");
+    <td>${m.admin ? "" : `<button data-role="${m.id}" title="${m.guest ? "Let them into every room" : "Limit them to rooms open to visitors"}">${m.guest ? "Make member" : "Make visitor"}</button> `}${m.admin || m.guest ? "" : `<button data-upl="${m.id}" title="Class notes: may they share .md/.txt files and hand out class notes? (Any member can already attach files.)">${m.uploader ? "Uploads: on" : "Uploads: off"}</button> `}${m.guest ? "" : `<button data-rot="${m.id}">New key</button> `}${m.admin ? "" : `<button data-del="${m.id}">${m.guest ? "Revoke" : "Remove"}</button>`}</td></tr>`).join("");
   // Keys view: status per member, a one-tap sign-in link (only when the hub holds the key), and rotate.
   $("ktable").innerHTML = r.members.map((m) => { const ks = keyStatus(m);
     return `<tr><td>${esc(m.name)}</td><td class="muted">${m.admin ? "admin" : m.managedKey ? "managed" : "hash only"}</td>
@@ -777,8 +821,8 @@ async function loadMembers() {
     catch (e) { $("aerr").textContent = e.message; } });
   document.querySelectorAll("[data-upl]").forEach((b) => b.onclick = async () => {
     const m = r.members.find((x) => x.id == b.dataset.upl);
-    if (!m.uploader && !confirm(`Let ${m.name} share files? Anything shared can be downloaded by anyone with its link.`)) return;
-    try { await api(`/api/admin/members/${m.id}`, { method:"PATCH", body: JSON.stringify({ uploader: !m.uploader }) }); $("aerr").textContent = `${m.name} ${m.uploader ? "can no longer" : "can now"} share files.`; loadMembers(); }
+    if (!m.uploader && !confirm(`Let ${m.name} share class notes? Any member can already attach files — this is for .md/.txt notes and handing them out.`)) return;
+    try { await api(`/api/admin/members/${m.id}`, { method:"PATCH", body: JSON.stringify({ uploader: !m.uploader }) }); $("aerr").textContent = `${m.name} ${m.uploader ? "can no longer" : "can now"} share class notes.`; loadMembers(); }
     catch (err) { $("aerr").textContent = err.message; }
   });
   document.querySelectorAll("[data-role]").forEach((b) => b.onclick = async () => {
