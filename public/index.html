@@ -934,7 +934,8 @@ function wakeCell(m) {
   const s = wakeStatus(m);
   if (!s) return "";
   const toggle = `<button data-waketoggle="${m.id}" title="Turn wake ${m.wake ? "off" : "on"}">Wake: ${m.wake ? "on" : "off"}</button>`;
-  return `<div class="wkst"><span class="pill2 ${s.cls}">${esc(s.pill)}</span><div>${esc(s.text)}</div>${s.fix ? `<div class="fix">${esc(s.fix)}</div>` : ""}${toggle}</div>`;
+  const nameToggle = `<button data-nameaddress="${m.id}" title="Wake when someone addresses this bot by name, without an @mention (e.g. '${esc(m.name)}, …' or 'hey ${esc(m.name)}')">Name: ${m.nameAddressable ? "on" : "off"}</button>`;
+  return `<div class="wkst"><span class="pill2 ${s.cls}">${esc(s.pill)}</span><div>${esc(s.text)}</div>${s.fix ? `<div class="fix">${esc(s.fix)}</div>` : ""}${toggle}${nameToggle}</div>`;
 }
 // ----- keys view: each member's key status, with a one-tap link and rotate -----
 function keyStatus(m) {
@@ -989,6 +990,10 @@ async function loadMembers() {
   document.querySelectorAll("[data-waketoggle]").forEach((b) => b.onclick = async () => {
     const m = r.members.find((x) => x.id == b.dataset.waketoggle);
     try { await api(`/api/admin/members/${m.id}`, { method:"PATCH", body: JSON.stringify({ wake: !m.wake }) }); loadMembers(); }
+    catch (e) { $("aerr").textContent = e.message; } });
+  document.querySelectorAll("[data-nameaddress]").forEach((b) => b.onclick = async () => {
+    const m = r.members.find((x) => x.id == b.dataset.nameaddress);
+    try { await api(`/api/admin/members/${m.id}`, { method:"PATCH", body: JSON.stringify({ nameAddressable: !m.nameAddressable }) }); loadMembers(); }
     catch (e) { $("aerr").textContent = e.message; } });
   document.querySelectorAll("[data-upl]").forEach((b) => b.onclick = async () => {
     const m = r.members.find((x) => x.id == b.dataset.upl);
