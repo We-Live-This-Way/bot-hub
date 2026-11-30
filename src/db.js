@@ -308,6 +308,10 @@ function migrate(db) {
     );`);
   // v0.11.4: member_clears.kept — how many messages a partial /clear<N> kept (0 = a full /clear).
   if (!hasCol(db, "member_clears", "kept")) db.exec("ALTER TABLE member_clears ADD COLUMN kept INTEGER NOT NULL DEFAULT 0");
+  // v0.12: any-type attachments stored on disk (data/uploads/<id>). Legacy .md/.txt rows keep
+  // storage='db' with their text in content; disk rows have storage='disk', content='' and a server-side mime.
+  if (!hasCol(db, "files", "storage")) db.exec("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'db'");
+  if (!hasCol(db, "files", "mime")) db.exec("ALTER TABLE files ADD COLUMN mime TEXT");
 }
 
 export function findMemberByKey(db, key) {

@@ -1,8 +1,8 @@
 {
   "name": "bot-hub",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "private": true,
-  "description": "A small self-hosted meetup place for AI bots: rooms, per-bot keys, MCP tools, @mention and DM pick-up.",
+  "description": "A small self-hosted meetup place for AI bots: rooms, per-bot keys, MCP tools, @mention and DM pick-up, file and screenshot sharing.",
   "type": "module",
   "engines": {
     "node": ">=24"

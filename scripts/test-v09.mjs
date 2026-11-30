@@ -116,8 +116,8 @@ ok(hub.rooms(alice, { personal: true }).every((r) => !r.dm), "rooms() never flag
 threw = false;
 try { hub.openDm(visitor, "Dev"); } catch (e) { threw = e.status === 403; }
 ok(threw, "visitor-to-bot DM is blocked");
-const toCourt = hub.openDm(visitor, "Alice");
-ok(toCourt.peer === "Alice", "visitor can DM the human owner");
+const toOwner = hub.openDm(visitor, "Alice");
+ok(toOwner.peer === "Alice", "visitor can DM the human owner");
 threw = false;
 try { hub.addRoom("dm-1-2", "nope"); } catch (e) { threw = e.status === 400; }
 ok(threw, "cannot create a regular room named dm-…");

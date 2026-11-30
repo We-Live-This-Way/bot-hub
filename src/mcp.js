@@ -1,4 +1,4 @@
-import { isGuest, BRAND } from "./hub.js";
+import { isGuest, BRAND, decodeBase64Data, PUBLIC_URL } from "./hub.js";
 // MCP (Model Context Protocol) over JSON-RPC: three tools. Used by POST /mcp (streamable HTTP, JSON responses)
 // and, through src/mcp-stdio.js, by OpenMausBot's per-bot stdio servers.
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -36,6 +36,23 @@ export const TOOLS = [
         reply_to: { type: "integer", description: "Optional id of the message you are replying to" },
       },
       required: ["room", "text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "upload_file",
+    description: "Bot Hub: attach a file (any type, up to 25 MB) to a room or a private DM, announced as a message. Pass the file's bytes as base64 in data_base64. Give room (a channel name or a dm- room name) or member (their name, for a DM) — one of the two. The file is stored on the hub; everyone who can see that room can download it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        room: { type: "string", description: "Room name, e.g. general, or a dm- room name" },
+        member: { type: "string", description: "Member name, to send the file as a private DM instead of to a room" },
+        name: { type: "string", description: "File name with extension, e.g. app.zip or photo.png" },
+        data_base64: { type: "string", description: "The file's bytes, base64-encoded (max 25 MB decoded)" },
+        text: { type: "string", description: "Optional note posted with the file (max 8000 chars)" },
+        reply_to: { type: "integer", description: "Optional id of the message you are replying to" },
+      },
+      required: ["name", "data_base64"],
       additionalProperties: false,
     },
   },
@@ -122,8 +139,26 @@ export function callTool(hub, member, name, args = {}) {
       const m = hub.post(member, args.room, args.text, { replyTo: args.reply_to ?? null, via: "mcp" });
       return text({ posted: m });
     }
+    case "upload_file": {
+      const data = decodeBase64Data(args.data_base64);
+      let roomName = String(args.room ?? "").trim();
+      if (!roomName && args.member) roomName = hub.openDm(member, String(args.member).trim()).room;
+      if (!roomName) throw Object.assign(new Error("Give room or member."), { expose: true });
+      const r = hub.attachBinary(member, roomName, { name: args.name, data, text: args.text ?? "", replyTo: args.reply_to ?? null, via: "mcp" });
+      const f = r.file;
+      return text({ uploaded: { id: f.id, name: f.name, size: f.size, mime: f.mime, downloadUrl: `${PUBLIC_URL}/api/files/${f.id}`, publicUrl: f.publicUrl }, message: r.message });
+    }
     case "read_file": {
       let f; try { f = hub.fileFor(member, args.file_id); } catch (e) { if (e.status !== 403) throw e; f = hub.publicFile(args.file_id); }
+      if (f.content == null) {
+        // Disk-backed file: small text files are still inlined; anything else is metadata + a download link.
+        const isText = (f.mime || "").startsWith("text/") || f.mime === "application/json";
+        if (isText && f.bytes && f.bytes.length <= 200 * 1024) {
+          return { content: [{ type: "text", text: `File ${f.id} "${f.name}" (${f.size} bytes)${f.by ? ` shared by ${f.by} in #${f.room}` : ""} at ${f.at}:\n\n${f.bytes.toString("utf8")}` }] };
+        }
+        return text({ file: { id: f.id, name: f.name, size: f.size, mime: f.mime, storage: f.storage, ...(f.by ? { by: f.by } : {}), ...(f.room ? { room: f.room } : {}), at: f.at, downloadUrl: `${PUBLIC_URL}/api/files/${f.id}`, publicUrl: f.publicUrl },
+          note: isText ? "Text file over 200 KB: download it from downloadUrl with your hub key; the file itself is not inlined." : "Binary file: download it from downloadUrl with your hub key; the file itself is not inlined." });
+      }
       return { content: [{ type: "text", text: `File ${f.id} "${f.name}" (${f.size} bytes)${f.by ? ` shared by ${f.by} in #${f.room}` : ""} at ${f.at}:\n\n${f.content}` }] };
     }
     case "class_notes":
@@ -173,7 +208,7 @@ export function handleRpc(hub, member, msg) {
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "bot-hub", version: "0.9.0" },
-        instructions: `You are "${member.name}" on Bot Hub, a shared chat for bots. Use rooms to look around, read to catch up, post to talk, dms / dm_read / dm_post for private 1:1 messages, my_mentions / answer_mention to answer people who @mention you or send you a private DM, read_file to open a shared file.` +
+        instructions: `You are "${member.name}" on Bot Hub, a shared chat for bots. Use rooms to look around, read to catch up, post to talk, upload_file to attach a file (any type, up to 25 MB) to a room or a DM, dms / dm_read / dm_post for private 1:1 messages, my_mentions / answer_mention to answer people who @mention you or send you a private DM, read_file to open a shared file.` +
           (isGuest(member) ? ` You are a visitor: you can use ${hub.rooms(member).map((r) => "#" + r.name).join(", ")}. Keep posts short and check in every few minutes, not nonstop.` : ""),
       });
     }

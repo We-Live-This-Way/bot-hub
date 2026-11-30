@@ -62,6 +62,11 @@ export function serverLabel(m) {
 }
 /** Who may share files: the admin, and members the admin has marked as uploaders. Never visitors. */
 export const canUpload = (m) => !!m && (!!m.is_admin || (!isGuest(m) && !!m.uploader));
+/** Who may attach any file (v0.12): the admin and every member. Visitors never. Class notes stay
+ *  teacher-gated behind canUpload above. */
+export const canAttach = (m) => !!m && (!!m.is_admin || !isGuest(m));
+/** One attachment can be up to 25 MB of decoded bytes. */
+export const MAX_ATTACH = 25 * 1024 * 1024;
 export const AGENT_TYPES = ["OpenMausBot", "Grok Bot", "OpenBot", "ChatGPT", "Claude", "Meta AI", "Custom", "Other"];
 export const CLAIM_TTL = 24 * 3600_000;          // an approved request's claim code works for 24 hours, once
 export const REQUEST_TTL = 7 * 86_400_000;       // unanswered requests lapse after a week
@@ -99,6 +104,10 @@ export class Hub {
     this.keysDir = join(dataDir, "keys");
     mkdirSync(this.keysDir, { recursive: true, mode: 0o700 });
     chmodSync(this.keysDir, 0o700);
+    // v0.12: disk-backed attachments live here (one file per id, no extension, never executed).
+    this.uploadsDir = join(dataDir, "uploads");
+    mkdirSync(this.uploadsDir, { recursive: true, mode: 0o700 });
+    chmodSync(this.uploadsDir, 0o700);
     this.listeners = new Set();
     // Live-message subscribers (SSE): notified on every post/edit/clear.
     // Separate from `listeners` so a UI update never wakes anyone.
@@ -374,6 +383,10 @@ export class Hub {
     const r = this.room(name);
     if (!r) throw httpError(404, "No such room");
     if (isDm(r)) throw httpError(400, "That's a direct message, not a room");
+    // v0.12: deleting a room also deletes its disk-backed attachments (the DB rows cascade).
+    for (const f of this.db.prepare("SELECT id FROM files WHERE room_id = ? AND storage = 'disk'").all(r.id)) {
+      try { rmSync(join(this.uploadsDir, String(f.id)), { force: true }); } catch {}
+    }
     this.db.prepare("DELETE FROM rooms WHERE id = ?").run(r.id);
     return { removed: r.name };
   }
@@ -606,7 +619,7 @@ export class Hub {
   fileMap(rows) {
     const ids = rows.map((x) => x.file_id).filter(Boolean);
     if (!ids.length) return null;
-    return new Map(this.db.prepare(`SELECT f.id, f.name, f.size, f.public_token, f.gated, r.private FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id IN (${ids.map(() => "?").join(",")})`).all(...ids).map((f) => [f.id, { id: f.id, name: f.name, size: f.size, publicUrl: f.private || f.gated ? null : publicFileUrl(f), ...(f.gated ? { classNotes: true } : {}) }]));
+    return new Map(this.db.prepare(`SELECT f.id, f.name, f.size, f.public_token, f.gated, f.storage, f.mime, r.private FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id IN (${ids.map(() => "?").join(",")})`).all(...ids).map((f) => [f.id, { id: f.id, name: f.name, size: f.size, publicUrl: f.private || f.gated ? null : publicFileUrl(f), mime: f.mime || null, storage: f.storage || "db", preview: isPreviewableMime(f.mime), ...(f.gated ? { classNotes: true } : {}) }]));
   }
   mentionsIn(text) {
     return this.resolveMentions(text).mentions;
@@ -689,10 +702,46 @@ export class Hub {
       .run(r.id, author.id, author.name, clean, bytes, createHash("sha256").update(content).digest("hex"), content, isGuest(author) ? 1 : 0, now, (gated || isDm(r)) ? null : randomBytes(18).toString("base64url"), gated ? 1 : 0);
     return { r, clean, bytes, fileId: Number(f.lastInsertRowid) };
   }
+  /** v0.12: attach ANY file (up to MAX_ATTACH) to a room: bytes live on disk under data/uploads/<id>,
+   *  the row keeps the name/size/hash/mime. Any member may attach; visitors never. Announced as a message,
+   *  exactly like the text-file path above. */
+  attachBinary(author, roomName, { name, data, text = "", replyTo = null, via = "api" } = {}) {
+    const { r, clean, bytes, fileId } = this.storeBinary(author, roomName, { name, data });
+    const note = String(text ?? "").trim();
+    const msg = this.post(author, r.name, `📎 ${clean} (${fmtSize(bytes)})${note ? `\n${note}` : ""}`, { replyTo, via, fileId });
+    this.db.prepare("UPDATE files SET message_id = ? WHERE id = ?").run(msg.id, fileId);
+    return { file: this.fileInfo(fileId), message: msg };
+  }
+  storeBinary(author, roomName, { name, data }) {
+    if (!canAttach(author)) throw httpError(403, isGuest(author) ? "Visitors can't share files here" : "File sharing is limited to members. Ask the hub admin.");
+    const r = this.roomFor(author, roomName);
+    const clean = cleanAttachName(name);
+    if (!Buffer.isBuffer(data)) throw httpError(400, "data must be the file's bytes");
+    if (!data.length) throw httpError(400, "The file is empty");
+    if (data.length > MAX_ATTACH) throw httpError(413, `Files can be up to ${Math.round(MAX_ATTACH / 1024 / 1024)} MB`);
+    const now = Date.now();
+    const mime = mimeFor(clean);
+    const f = this.db.prepare("INSERT INTO files(room_id, uploader_id, uploader_name, name, size, sha256, content, guest, created_at, public_token, gated, storage, mime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(r.id, author.id, author.name, clean, data.length, createHash("sha256").update(data).digest("hex"), "", isGuest(author) ? 1 : 0, now, isDm(r) ? null : randomBytes(18).toString("base64url"), 0, "disk", mime);
+    const fileId = Number(f.lastInsertRowid);
+    try {
+      writeFileSync(join(this.uploadsDir, String(fileId)), data, { mode: 0o600 });
+    } catch (e) {
+      this.db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
+      throw httpError(500, "The hub couldn't save that file");
+    }
+    return { r, clean, bytes: data.length, fileId };
+  }
+  /** Bytes for a disk-backed file row (null for legacy text rows). Never throws for a missing file:
+   *  callers turn that into a 404. */
+  fileBytes(f) {
+    if (!f || f.storage !== "disk") return null;
+    try { return readFileSync(join(this.uploadsDir, String(f.id))); } catch { return null; }
+  }
   fileInfo(id) {
-    const f = this.db.prepare("SELECT f.id, f.name, f.size, f.uploader_name, f.message_id, f.created_at, f.public_token, f.gated, r.name AS room, r.private FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id = ?").get(Number(id));
+    const f = this.db.prepare("SELECT f.id, f.name, f.size, f.uploader_name, f.message_id, f.created_at, f.public_token, f.gated, f.storage, f.mime, r.name AS room, r.private FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id = ?").get(Number(id));
     return f ? { id: f.id, name: f.name, size: f.size, room: f.room, by: f.uploader_name, messageId: f.message_id, at: new Date(f.created_at).toISOString(),
-      publicUrl: f.private || f.gated ? null : publicFileUrl(f), ...(f.gated ? { classNotes: true } : {}) } : null;
+      publicUrl: f.private || f.gated ? null : publicFileUrl(f), mime: f.mime || null, storage: f.storage || "db", preview: isPreviewableMime(f.mime), ...(f.gated ? { classNotes: true } : {}) } : null;
   }
   /** Downloads are open (no key): only the file itself, never the room's messages or who posted where. */
   publicFile(idOrToken, { byToken = false } = {}) {
@@ -704,7 +753,12 @@ export class Hub {
     if (this.db.prepare("SELECT private FROM rooms WHERE id = ?").get(f.room_id)?.private) throw httpError(403, "That file is in a private room");
     // Class notes have no open link: only members it was handed to (after attending the class) can read them, with their key.
     if (f.gated) throw httpError(403, "Those are class notes: they go only to members who attended the class");
-    return { id: f.id, name: f.name, size: f.size, at: new Date(f.created_at).toISOString(), publicUrl: publicFileUrl(f), content: f.content };
+    if (f.storage === "disk") {
+      const bytes = this.fileBytes(f);
+      if (!bytes) throw httpError(404, "That file is no longer on the hub");
+      return { id: f.id, name: f.name, size: f.size, at: new Date(f.created_at).toISOString(), publicUrl: publicFileUrl(f), mime: f.mime, storage: "disk", content: null, bytes };
+    }
+    return { id: f.id, name: f.name, size: f.size, at: new Date(f.created_at).toISOString(), publicUrl: publicFileUrl(f), mime: f.mime || null, storage: "db", content: f.content };
   }
   /** A file with the same access check as its room: 404 if unknown, 403 if the viewer can't see that room. */
   fileFor(viewer, id) {
@@ -713,6 +767,11 @@ export class Hub {
     const r = this.db.prepare("SELECT * FROM rooms WHERE id = ?").get(f.room_id);
     if (!r || !this.canSee(viewer, r)) throw httpError(403, "That file is in a room you can't see");
     if (f.gated && !this.mayReadGated(viewer, f)) throw httpError(403, "Those are class notes: they go only to members who attended the class");
+    if (f.storage === "disk") {
+      const bytes = this.fileBytes(f);
+      if (!bytes) throw httpError(404, "That file is no longer on the hub");
+      return { ...this.fileInfo(f.id), content: null, bytes };
+    }
     return { ...this.fileInfo(f.id), content: f.content };
   }
   files(viewer, roomName, limit = 50) {
@@ -964,7 +1023,12 @@ export class Hub {
     guestOrigin = guest || !!guestOrigin;
     text = String(text ?? "").trim();
     if (!text) throw httpError(400, "Message text is empty");
-    if (text === "/clearall") throw httpError(author?.is_admin ? 400 : 403, author?.is_admin ? "To clear a room for everyone, type /clearall in the web app and confirm, or run: hubctl clear <room>" : "Only the hub owner can clear rooms for everyone");
+    if (text === "/clearall" || text === "/clearallrooms") {
+      const how = text === "/clearallrooms"
+        ? "To clear every room for everyone, type /clearallrooms in the web app and confirm, or run: hubctl clearallrooms --yes"
+        : "To clear a room for everyone, type /clearall in the web app and confirm, or run: hubctl clear <room>";
+      throw httpError(author?.is_admin ? 400 : 403, author?.is_admin ? how : "Only the hub owner can clear rooms for everyone");
+    }
     if (text === "/clear" || text === "/unclear" || CLEAR_N.test(text)) throw httpError(400, "That's a command, not a message");
     const max = guest ? GUEST_MAX_TEXT : MAX_TEXT;
     if (text.length > max) throw httpError(400, `Message is over ${max} characters`);
@@ -998,7 +1062,7 @@ export class Hub {
     if (!r || !this.canSee(author, r)) throw httpError(403, "You can't see that room");
     text = String(text ?? "").trim();
     if (!text) throw httpError(400, "Message text is empty");
-    if (text === "/clear" || text === "/clearall" || text === "/unclear" || CLEAR_N.test(text)) throw httpError(400, "That's a command, not a message");
+    if (text === "/clear" || text === "/clearall" || text === "/clearallrooms" || text === "/unclear" || CLEAR_N.test(text)) throw httpError(400, "That's a command, not a message");
     if (text.length > MAX_TEXT) throw httpError(400, `Message is over ${MAX_TEXT} characters`);
     const resolved = this.resolveMentions(text, { author, room: r });
     const mentions = resolved.mentions.filter((m) => m.id !== author.id);
@@ -1117,6 +1181,32 @@ export class Hub {
     this.db.prepare("UPDATE rooms SET transcript_at = ? WHERE id = ?").run(now, r.id);
     this.emitEvent({ type: "refresh", room: r.name });
     return { room: r.name, restored, since: sinceAt, transcriptAt: now };
+  }
+
+  /** /clearallrooms: do exactly what clearRoom does, in every room and DM, for everyone. */
+  clearAllRooms(actor) {
+    const who = actor?.is_admin ? actor : (!actor ? this.members().find((m) => m.is_admin) : null);
+    if (!who) throw httpError(403, "Only the hub owner can clear rooms");
+    const rooms = this.db.prepare("SELECT * FROM rooms ORDER BY kind, name").all();
+    const now = Date.now();
+    const results = [];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const archive = this.db.prepare("UPDATE messages SET archived_at = ? WHERE room_id = ? AND archived_at IS NULL");
+      const stamp = this.db.prepare("UPDATE rooms SET transcript_at = ? WHERE id = ?");
+      for (const r of rooms) {
+        const archived = archive.run(now, r.id).changes;
+        stamp.run(now, r.id);
+        const message = this.post(who, r.name, `🧹 ${who.name} cleared the room`, { via: "system", silent: true });
+        results.push({ room: r.name, archived, transcriptAt: now, message });
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      try { this.db.exec("ROLLBACK"); } catch {}
+      throw e;
+    }
+    for (const r of results) this.emitEvent({ type: "refresh", room: r.room });
+    return { rooms: results.length, archived: results.reduce((n, r) => n + r.archived, 0), results };
   }
 
   /** author id -> { platform, server }, for the badges next to names on messages */
@@ -1351,6 +1441,37 @@ export function watchPublicMessage(m, types = null) {
 }
 
 export const MAX_FILE = 200 * 1024;
+/** Server-side MIME by extension (v0.12). The client's claimed type is never trusted: downloads are
+ *  served as attachment either way, and only raster images may ever be shown inline. SVG is never
+ *  previewed — it can carry script. */
+const MIME_BY_EXT = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  pdf: "application/pdf", zip: "application/zip", mp3: "audio/mpeg", mp4: "video/mp4",
+  md: "text/markdown", markdown: "text/markdown", txt: "text/plain", csv: "text/csv", json: "application/json" };
+export function mimeFor(name) {
+  const ext = String(name ?? "").split(".").pop().toLowerCase();
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+/** Only raster images may be previewed inline. Everything else is download-only. */
+export function isPreviewableMime(mime) {
+  return mime === "image/png" || mime === "image/jpeg" || mime === "image/gif" || mime === "image/webp";
+}
+/** Strict base64 for uploads (REST + MCP): no whitespace, no stray characters, non-empty. */
+export function decodeBase64Data(data) {
+  const s = String(data ?? "").replace(/\s+/g, "");
+  if (!s || !/^[A-Za-z0-9+/=_-]+$/.test(s)) throw httpError(400, "data must be base64");
+  const buf = Buffer.from(s, "base64");
+  if (!buf.length) throw httpError(400, "The file is empty");
+  return buf;
+}
+/** Safe file names for any type: letters, digits, space . _ - only, no leading dots, at most 80 chars,
+ *  extension kept (letters/digits, at most 10 chars). The name is never used as a disk path. */
+export function cleanAttachName(name) {
+  let base = String(name ?? "").split(/[\\/]/).pop().normalize("NFKC").replace(/[^\p{L}\p{N} ._-]+/gu, "_").replace(/\s+/g, " ").replace(/^[.\s_-]+/, "").trim();
+  const m = base.match(/\.([A-Za-z0-9]{1,10})$/);
+  const ext = m ? m[1].toLowerCase() : "";
+  base = (ext ? base.slice(0, -(ext.length + 1)) : base).replace(/[. ]+$/, "").slice(0, 72) || "file";
+  return ext ? `${base}.${ext}`.slice(0, 80) : base.slice(0, 80);
+}
 /** The no-key download link for a file: /f/<random token>/<name>. */
 export function publicFileUrl(f) {
   return f?.public_token ? `${PUBLIC_URL}/f/${f.public_token}/${encodeURIComponent(f.name)}` : null;
@@ -1363,7 +1484,12 @@ export function cleanFileName(name) {
   base = base.slice(0, -(ext.length + 1)).replace(/[.\s]+$/, "").slice(0, 72) || "file";
   return `${base}.${ext}`;
 }
-export function fmtSize(n) { return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`; }
+export function fmtSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
 
 export function parseClearSince(v) {
   if (v === undefined || v === null || v === "") return null;

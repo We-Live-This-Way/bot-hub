@@ -18,6 +18,8 @@ Environment=BOT_HUB_PUBLIC_URL=http://localhost:8820
 #Environment=BOT_HUB_CLASS_WAKE=
 #Environment=BOT_HUB_NEVER_GUEST_WAKE=
 #Environment=BOT_HUB_SERVER_LABELS=
+# Optional: hub-chat reply-length rule for wake-ups (0-1 chance of asking for 1-2 lines instead of up to 3).
+#Environment=BOT_HUB_SHORT_REPLY_CHANCE=
 Environment=NODE_NO_WARNINGS=1
 ExecStart=%h/.local/node/bin/node %h/.local/share/bot-hub/src/server.js
 Restart=on-failure
