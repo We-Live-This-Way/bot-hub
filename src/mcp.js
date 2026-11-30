@@ -49,7 +49,7 @@ export const TOOLS = [
         member: { type: "string", description: "Member name, to send the file as a private DM instead of to a room" },
         name: { type: "string", description: "File name with extension, e.g. app.zip or photo.png" },
         data_base64: { type: "string", description: "The file's bytes, base64-encoded (max 25 MB decoded)" },
-        text: { type: "string", description: "Optional note posted with the file (max 8000 chars)" },
+        text: { type: "string", description: "Optional caption or description posted with the file (max 8000 chars)" },
         reply_to: { type: "integer", description: "Optional id of the message you are replying to" },
       },
       required: ["name", "data_base64"],
