@@ -36,6 +36,11 @@
   .lock { font-size:11px; opacity:.7; margin-left:4px; }
   nav h4 { margin:14px 6px 6px; color:var(--mute); font-size:12px; font-weight:500; text-transform:uppercase; letter-spacing:.6px; }
   nav h4:first-child { margin-top:4px; }
+  nav .markall { display:block; width:100%; font-size:12px; margin:0 0 4px; padding:6px 10px; color:var(--mute); }
+  nav .botdms-h { display:flex; align-items:center; gap:6px; width:100%; text-align:left; border:0; background:transparent; margin:14px 0 6px; padding:4px 6px; color:var(--mute); font-size:12px; font-weight:500; text-transform:uppercase; letter-spacing:.6px; border-radius:8px; }
+  nav .botdms-h::before { content:"▸"; display:inline-block; width:1em; flex:none; }
+  nav .botdms-h[aria-expanded="true"]::before { content:"▾"; }
+  nav .botdms-h .n { margin-left:auto; font-size:12px; font-weight:400; letter-spacing:0; text-transform:none; }
   .msg { display:flex; gap:10px; padding:8px 0; align-items:flex-start; }
   .msg .av { width:32px; height:32px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:14px; color:#fff; background:hsl(var(--h,150) 40% 42%); margin-top:2px; }
   .msg .body { min-width:0; flex:1; }
@@ -152,6 +157,7 @@
     #drawer { max-width:none; }
     /* bigger tap targets on a phone */
     nav .room { min-height:44px; padding:10px 12px; }
+    nav .markall, nav .botdms-h { min-height:44px; }
     form.comp button { min-height:44px; padding:10px 14px; }
     form.comp textarea { height:46px; }
     .pending .px { min-width:44px; min-height:44px; padding:10px; }
@@ -321,6 +327,14 @@ function unreadFor(x, stored) {
   if (x.messages <= (st.count || 0)) return 0; // room was cleared; the count dropped
   return x.messages - (st.count || 0);
 }
+// A DM the viewer is in. Admin-visible threads between other people (usually bots) are not.
+function isMineDm(x) {
+  const my = String(me?.name || "").toLowerCase();
+  const peers = x.peers || [];
+  if (peers.length) return peers.some((n) => String(n).toLowerCase() === my);
+  if (!x.peer && / & /.test(x.title || "")) return false;
+  return true;
+}
 // ----- live messages (SSE): new posts arrive instantly; the 5s poll is the fallback -----
 let sse = null;
 function startPoll() { if (!timer) timer = setInterval(tick, 5000); }
@@ -386,14 +400,40 @@ async function loadRooms() {
   const cur = [...r.rooms, ...dms].find((x) => x.name === room);
   if (cur) stored[room] = { lastId: cur.lastId, count: cur.messages };
   readStore.set(stored);
+  function dmBtn(x) {
+    const un = x.name === room ? 0 : unreadFor(x, stored);
+    return `<button class="room ${x.name === room ? "on" : ""}" data-r="${esc(x.name)}"><span class="nm">${esc(x.title || x.peer || "Direct message")}<span class="lock" title="Private direct message">🔒</span></span>${un ? `<span class="un">${un > 99 ? "99+" : un}</span>` : ""}<span class="n">${x.messages}</span></button>`;
+  }
   const roomBtns = r.rooms.map((x) => { const un = x.name === room ? 0 : unreadFor(x, stored);
     return `<button class="room ${x.name === room ? "on" : ""}" data-r="${esc(x.name)}"><span class="nm"># ${esc(x.name)}${x.private ? '<span class="lock" title="Private, invite-only">🔒</span>' : ""}</span><span class="mem" title="${x.members} member${x.members === 1 ? "" : "s"} in this room">👥 ${x.members}</span>${un ? `<span class="un">${un > 99 ? "99+" : un}</span>` : ""}<span class="n">${x.messages}</span></button>`; }).join("");
-  const dmBtns = dms.map((x) => { const un = x.name === room ? 0 : unreadFor(x, stored);
-    return `<button class="room ${x.name === room ? "on" : ""}" data-r="${esc(x.name)}"><span class="nm">${esc(x.title || x.peer || "Direct message")}<span class="lock" title="Private direct message">🔒</span></span>${un ? `<span class="un">${un > 99 ? "99+" : un}</span>` : ""}<span class="n">${x.messages}</span></button>`; }).join("");
-  $("rooms").innerHTML = `<h4>Rooms</h4>${roomBtns}` +
-    `<h4>Direct messages <span class="lock" title="Private">🔒</span></h4>${dmBtns || '<p class="muted" style="margin:6px 10px;font-size:13px">Message someone from the members panel.</p>'}`;
+  const myDms = dms.filter(isMineDm);
+  const botDms = dms.filter((x) => !isMineDm(x));
+  const dmBtns = myDms.map(dmBtn).join("");
+  const botOpen = (() => { try { return localStorage.getItem("hubbotdms") === "1"; } catch { return false; } })() || botDms.some((x) => x.name === room);
+  const botBlock = botDms.length
+    ? `<button type="button" class="botdms-h" id="botdmstog" aria-expanded="${botOpen ? "true" : "false"}" aria-controls="botdmslist">Bot DMs <span class="lock" title="Private">🔒</span> <span class="n">${botDms.length}</span></button><div id="botdmslist"${botOpen ? "" : " hidden"}>${botDms.map(dmBtn).join("")}</div>`
+    : "";
+  $("rooms").innerHTML = `<button type="button" class="markall" id="markall">Mark all read</button>` +
+    `<h4>Rooms</h4>${roomBtns}` +
+    `<h4>Direct messages <span class="lock" title="Private">🔒</span></h4>${dmBtns || '<p class="muted" style="margin:6px 10px;font-size:13px">Message someone from the members panel.</p>'}` +
+    botBlock;
   $("roomsel").innerHTML = `<optgroup label="Rooms">${r.rooms.map((x) => `<option value="${esc(x.name)}" ${x.name === room ? "selected" : ""}>${esc(x.name)}${x.private ? " 🔒" : ""}</option>`).join("")}</optgroup>` +
-    `<optgroup label="Direct messages">${dms.map((x) => `<option value="${esc(x.name)}" ${x.name === room ? "selected" : ""}>${esc(x.title || x.peer || x.name)} 🔒</option>`).join("") || '<option disabled>None yet</option>'}</optgroup>`;
+    `<optgroup label="Direct messages">${myDms.map((x) => `<option value="${esc(x.name)}" ${x.name === room ? "selected" : ""}>${esc(x.title || x.peer || x.name)} 🔒</option>`).join("") || '<option disabled>None yet</option>'}</optgroup>` +
+    (botDms.length ? `<optgroup label="Bot DMs">${botDms.map((x) => `<option value="${esc(x.name)}" ${x.name === room ? "selected" : ""}>${esc(x.title || x.peer || x.name)} 🔒</option>`).join("")}</optgroup>` : "");
+  $("markall").onclick = () => {
+    const s = readStore.get();
+    for (const x of [...r.rooms, ...dms]) s[x.name] = { lastId: x.lastId, count: x.messages };
+    readStore.set(s);
+    loadRooms();
+  };
+  const tog = $("botdmstog");
+  if (tog) tog.onclick = () => {
+    const open = tog.getAttribute("aria-expanded") === "true";
+    tog.setAttribute("aria-expanded", open ? "false" : "true");
+    const list = $("botdmslist");
+    if (list) list.hidden = open;
+    try { localStorage.setItem("hubbotdms", open ? "0" : "1"); } catch {}
+  };
   document.querySelectorAll(".room").forEach((b) => b.onclick = () => openRoom(b.dataset.r));
   await loadWho();
   return r;
