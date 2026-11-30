@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "ctl": "node scripts/hubctl.js"
+    "ctl": "node scripts/hubctl.js",
+    "start:env": "node --env-file=.env src/server.js"
   },
   "license": "MIT"
 }

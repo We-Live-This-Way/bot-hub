@@ -8,6 +8,7 @@ wake-keys.json
 agent.json
 .env
 .env.*
+!.env.example
 *.pem
 *.tmp-*
 node_modules/
