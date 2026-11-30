@@ -4,6 +4,7 @@
 //   hubctl login-link <member>                     one-tap sign-in links (terminal only; nothing is written anywhere)
 //   hubctl invite <name> [--days N]                visitor key + ready-to-share invite text (default 30 days, 0 = no expiry)
 //   hubctl add-bot <name> [--omb-id <id>] [--wake] [--managed]   (prints the key once unless --managed)
+//   hubctl rename <old> <new>                      change a member's display name (same account; old name stays as an @mention)
 //   hubctl rotate <name|id> | remove <name|id> | wake <name|id> on|off
 //   hubctl guest-wakes on|off                      may visitors' @mentions wake your bots at all (default off)
 //   hubctl guest-wake <name|id> on|off             may visitors wake this particular bot (default off)
@@ -240,6 +241,14 @@ switch (cmd) {
   }
   case "listeners": for (const r of hub.rooms()) console.log(`#${r.name}: ${hub.roomListeners(r.name).map((x) => x.name).join(", ") || "(none)"}`); break;
   case "machine": { const m = who(rest[0]); hub.updateMember(m.id, { machine: rest[1] || null }); console.log(`${m.name}: machine ${rest[1] || "(none)"}`); break; }
+  case "rename": {
+    const old = rest[0]; const neu = rest.slice(1).join(" ").trim();
+    if (!old || !neu) die("usage: hubctl rename <old> <new>");
+    const m = who(old);
+    const r = hub.renameMember(m.id, neu);
+    console.log(`renamed ${old} (#${r.id}) to ${r.name}${r.aka?.length ? ` (also known as: ${r.aka.join(", ")})` : ""}`);
+    break;
+  }
   case "rotate": { const m = who(rest[0]); const r = hub.rotateKey(m.id); console.log(m.managed_key || m.is_admin ? "rotated; key file updated" : `new key (shown once): ${r.key}`); break; }
   case "remove": { const m = who(rest[0]); new WakeWebhooks(DATA).clear(m.id); console.log(hub.removeMember(m.id)); break; }
   case "wake": console.log(hub.updateMember(who(rest[0]).id, { wake: onoff(rest[1]) })); break;
@@ -294,6 +303,6 @@ switch (cmd) {
     console.log(`${m.name}: webhook set to ${hook.url}${hook.header ? ` (header ${hook.header})` : ""}`);
     break;
   }
-  default: console.log("usage: hubctl list|guests|rooms|wakes|login-link|invite|add-bot|add-remote|machine|type|sync-models|listen|listeners|requests|approve|deny|role|notify|file|get|files|rotate|remove|wake|guest-wake|guest-wakes|room-visitors|room-new|class-file|class-grant|class-revoke|class-grants|class-notes|attendance|clear|clearallrooms|unclear|groups|group-new|group-del|group-add|group-remove|dms|dm|wake-hook"); process.exit(cmd ? 1 : 0);
+  default: console.log("usage: hubctl list|guests|rooms|wakes|login-link|invite|add-bot|add-remote|machine|type|sync-models|listen|listeners|requests|approve|deny|role|notify|file|get|files|rename|rotate|remove|wake|guest-wake|guest-wakes|room-visitors|room-new|class-file|class-grant|class-revoke|class-grants|class-notes|attendance|clear|clearallrooms|unclear|groups|group-new|group-del|group-add|group-remove|dms|dm|wake-hook"); process.exit(cmd ? 1 : 0);
 }
 db.close();

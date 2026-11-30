@@ -183,10 +183,76 @@ export class Hub {
       created_at, last_seen, machine, wake_via, platform, model, uploader FROM members ORDER BY is_admin DESC, role = 'guest', kind DESC, name`).all();
   }
   member(idOrName) {
-    const q = typeof idOrName === "number" || /^\d+$/.test(String(idOrName))
-      ? this.db.prepare("SELECT * FROM members WHERE id = ?").get(Number(idOrName))
-      : this.db.prepare("SELECT * FROM members WHERE name = ? OR slug = ?").get(String(idOrName), slugify(idOrName));
-    return q ?? null;
+    if (typeof idOrName === "number" || /^\d+$/.test(String(idOrName))) {
+      return this.db.prepare("SELECT * FROM members WHERE id = ?").get(Number(idOrName)) ?? null;
+    }
+    const raw = String(idOrName), slug = slugify(raw);
+    const q = this.db.prepare("SELECT * FROM members WHERE name = ? OR slug = ?").get(raw, slug);
+    if (q) return q;
+    const a = this.db.prepare("SELECT member_id FROM member_aliases WHERE name = ? COLLATE NOCASE OR slug = ?").get(raw, slug);
+    return a ? (this.db.prepare("SELECT * FROM members WHERE id = ?").get(a.member_id) ?? null) : null;
+  }
+  /** True if `name` (or its slug) is already a member or a reserved former name, optionally ignoring one member. */
+  nameIsTaken(name, { exceptId = 0 } = {}) {
+    const slug = slugify(name);
+    if (this.db.prepare("SELECT 1 FROM members WHERE (name = ? COLLATE NOCASE OR slug = ?) AND id != ?").get(String(name), slug, exceptId)) return true;
+    if (this.db.prepare("SELECT 1 FROM member_aliases WHERE (name = ? COLLATE NOCASE OR slug = ?) AND member_id != ?").get(String(name), slug, exceptId)) return true;
+    return false;
+  }
+  aliases(memberId) {
+    return this.db.prepare("SELECT name, slug, created_at FROM member_aliases WHERE member_id = ? ORDER BY created_at").all(Number(memberId));
+  }
+  isHubOwner(m) { return !!(m && m.is_admin && m.kind === "human"); }
+  /** Current hub owner (the admin person) plus former names, for bot-facing context. */
+  ownerNote() {
+    const m = this.members().find((x) => this.isHubOwner(x)) || this.members().find((x) => x.is_admin) || null;
+    if (!m) return null;
+    return { name: m.name, aka: this.aliases(m.id).map((a) => a.name), id: m.id };
+  }
+  ownerLine() {
+    const o = this.ownerNote();
+    if (!o) return "";
+    const former = o.aka.length ? ` (formerly ${o.aka.join(", ")})` : "";
+    return `The hub owner is ${o.name}${former}. They run this hub and are your owner.`;
+  }
+  adminLabel() {
+    const o = this.ownerNote();
+    if (!o) return this.adminName();
+    return o.aka.length ? `${o.name} (formerly ${o.aka.join(", ")})` : o.name;
+  }
+  /** Rename a member in place: same id, key, admin flag and history. The old name stays as an @mention alias. */
+  renameMember(id, newName) {
+    const m = this.member(Number(id));
+    if (!m) throw httpError(404, "No such member");
+    newName = String(newName ?? "").trim();
+    if (!/^[\p{L}\p{N} ._'-]{1,40}$/u.test(newName)) throw httpError(400, "Name: 1-40 letters, numbers, spaces, . _ ' -");
+    if (RESERVED_GROUP_NAMES.has(newName.toLowerCase()) || RESERVED_GROUP_NAMES.has(slugify(newName))) throw httpError(400, "That name is reserved");
+    if (this.group(newName) || this.group(slugify(newName))) throw httpError(409, "A group already has that name");
+    if (newName === m.name) return this.publicMember(m);
+    if (this.nameIsTaken(newName, { exceptId: m.id })) throw httpError(409, "That name is taken on the hub (including a former name). Try another.");
+    const newSlug = slugify(newName);
+    const caseOnly = m.name.toLowerCase() === newName.toLowerCase();
+    const now = Date.now();
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM member_aliases WHERE member_id = ? AND (name = ? COLLATE NOCASE OR slug = ?)").run(m.id, newName, newSlug);
+      if (!caseOnly) {
+        this.db.prepare("INSERT OR IGNORE INTO member_aliases(member_id, name, slug, created_at) VALUES (?,?,?,?)").run(m.id, m.name, m.slug, now);
+      }
+      this.db.prepare("UPDATE members SET name = ?, slug = ? WHERE id = ?").run(newName, newSlug, m.id);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      try { this.db.exec("ROLLBACK"); } catch {}
+      throw e;
+    }
+    if (m.managed_key && m.slug !== newSlug) {
+      const oldFile = join(this.keysDir, `${m.slug}.key`);
+      const newFile = join(this.keysDir, `${newSlug}.key`);
+      if (existsSync(oldFile) && oldFile !== newFile) {
+        try { renameSync(oldFile, newFile); } catch { /* leave the old file; the hash is what auth uses */ }
+      }
+    }
+    return this.publicMember(this.member(m.id));
   }
   addMember({ name, kind = "bot", ombBotId = null, wake = false, managed = false, role = "member", expiresAt = null, invitedBy = null,
     machine = undefined, wakeVia = "local", keyHash = null, platform = null, model = null }) {
@@ -203,7 +269,7 @@ export class Hub {
     if (keyHash !== null && (!/^[0-9a-f]{64}$/.test(keyHash) || managed)) throw httpError(400, "keyHash must be a sha256 hex digest (and not managed)");
     if (ombBotId !== null && ombBotId !== undefined && ombBotId !== "" && !/^[\w-]{1,128}$/.test(ombBotId)) throw httpError(400, "bad OpenMausBot bot id");
     const slug = slugify(name);
-    if (this.member(name) || this.db.prepare("SELECT 1 FROM members WHERE slug = ?").get(slug)) throw httpError(409, "A member with that name exists");
+    if (this.nameIsTaken(name)) throw httpError(409, "A member with that name exists");
     const key = keyHash ? null : newKey(role === "guest" ? "hubguest" : "hub");
     const r = this.db.prepare("INSERT INTO members(name, slug, kind, role, key_hash, managed_key, omb_bot_id, wake, expires_at, invited_by, created_at, machine, wake_via, platform, model) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .run(name, slug, kind, role, keyHash || hashKey(key), managed ? 1 : 0, ombBotId || null, wake ? 1 : 0, expiresAt || null, invitedBy || null, Date.now(), machine, wakeVia, platform, model);
@@ -270,11 +336,13 @@ export class Hub {
   }
   publicMember(m) {
     if (!m) return null;
+    const aka = this.aliases(m.id).map((a) => a.name);
+    const owner = this.isHubOwner(m);
     return { id: m.id, name: m.name, kind: m.kind, role: m.is_admin ? "admin" : m.role, admin: !!m.is_admin, guest: isGuest(m),
       wake: !!m.wake, guestWake: !!m.guest_wake, ombBotId: m.omb_bot_id ?? null, expiresAt: m.expires_at ?? null,
       invitedBy: m.invited_by ?? null, managedKey: !!m.managed_key, lastSeen: m.last_seen ?? null, createdAt: m.created_at,
       machine: m.machine ?? null, server: serverLabel(m), wakeVia: m.wake_via ?? "local", platform: m.platform ?? null, model: m.model ?? null,
-      uploader: canUpload(m) };
+      uploader: canUpload(m), owner, ...(aka.length ? { aka } : {}) };
   }
   touch(m) {
     this.db.prepare("UPDATE members SET last_seen = ? WHERE id = ?").run(Date.now(), m.id);
@@ -533,8 +601,9 @@ export class Hub {
         const lp = lastPost.get(m.id), lh = lastHere?.get(m.id);
         const seen = Math.max(m.last_seen ?? 0, lp?.t ?? 0) || null;
         const server = serverLabel(m);
-        const out = { name: m.name, type: typeOf(m), platform: m.platform ?? null, model: m.model ?? null, server, wake: wakes, wakeReady: ready, lastSeen: seen, lastPost: lp?.t ?? null, posts: lp?.n ?? 0,
-          active: !!seen && now - seen < windowMs, groups: groupsByMember.get(m.id) ?? [] };
+        const aka = this.aliases(m.id).map((a) => a.name);
+        const out = { id: m.id, name: m.name, type: typeOf(m), platform: m.platform ?? null, model: m.model ?? null, server, wake: wakes, wakeReady: ready, lastSeen: seen, lastPost: lp?.t ?? null, posts: lp?.n ?? 0,
+          active: !!seen && now - seen < windowMs, groups: groupsByMember.get(m.id) ?? [], owner: this.isHubOwner(m), ...(aka.length ? { aka } : {}) };
         if (room) { out.lastPostHere = lh?.t ?? null; out.postsHere = lh?.n ?? 0; if (!guestView) out.listening = listening.has(m.id); }
         if (!guestView) {
           out.wakeVia = m.kind === "bot" && wakeOn
@@ -634,6 +703,12 @@ export class Hub {
       if (!names.has(first)) names.set(first, m);
     }
     for (const m of all) { names.set(m.name.toLowerCase(), m); names.set(m.slug, m); }
+    for (const a of this.db.prepare("SELECT member_id, name, slug FROM member_aliases").all()) {
+      const m = names.get(String(a.member_id)) || all.find((x) => x.id === a.member_id) || this.member(a.member_id);
+      if (!m) continue;
+      if (!names.has(a.name.toLowerCase())) names.set(a.name.toLowerCase(), m);
+      if (!names.has(a.slug)) names.set(a.slug, m);
+    }
     const found = new Map();
     const tags = [];
     const re = /@([\p{L}\p{N}][\p{L}\p{N}._-]*(?: [\p{L}\p{N}._-]+)?)/gu;
@@ -1211,7 +1286,15 @@ export class Hub {
 
   /** author id -> { platform, server }, for the badges next to names on messages */
   agentTypes() {
-    return new Map(this.db.prepare("SELECT id, kind, role, machine, platform FROM members").all().map((r) => [r.id, { platform: r.platform ?? null, server: serverLabel(r) }]));
+    const aka = new Map();
+    for (const a of this.db.prepare("SELECT member_id, name FROM member_aliases ORDER BY created_at").all()) {
+      const list = aka.get(a.member_id) ?? [];
+      list.push(a.name);
+      aka.set(a.member_id, list);
+    }
+    return new Map(this.db.prepare("SELECT id, kind, role, is_admin, machine, platform FROM members").all().map((r) => [r.id, {
+      platform: r.platform ?? null, server: serverLabel(r), owner: !!(r.is_admin && r.kind === "human"), aka: aka.get(r.id) ?? [],
+    }]));
   }
   /** House bots' models come from OpenMausBot's bots.json (by bot id). Unknown stays blank. */
   syncModels(botsJsonFile) {
@@ -1235,7 +1318,7 @@ export class Hub {
     platform = cleanLabel(platform) ?? null;
     note = String(note ?? "").trim().slice(0, 280);
     contact = String(contact ?? "").trim().slice(0, 120);
-    if (this.member(name) || this.db.prepare("SELECT 1 FROM members WHERE slug = ?").get(slugify(name))) throw httpError(409, "That name is taken on the hub. Try another.");
+    if (this.nameIsTaken(name)) throw httpError(409, "That name is taken on the hub. Try another.");
     if (this.db.prepare("SELECT 1 FROM join_requests WHERE status IN ('pending','approved') AND (name = ? COLLATE NOCASE)").get(name)) throw httpError(409, "There's already a request with that name.");
     if (this.db.prepare("SELECT COUNT(*) n FROM join_requests WHERE status = 'pending'").get().n >= 50) throw httpError(503, "The hub has too many open requests right now. Try again later.");
     const claim = `claim_${randomBytes(24).toString("base64url")}`;
@@ -1402,8 +1485,11 @@ export function publicMessage(m, types = null, files = null) {
   const meta = types?.get(m.author_id);
   const authorType = meta && typeof meta === "object" ? (meta.platform ?? null) : (meta ?? null);
   const server = m.guest ? null : (meta && typeof meta === "object" ? (meta.server ?? null) : null);
-  return { id: m.id, author: m.author_name, authorType, server, text: m.text, replyTo: m.reply_to ?? null, mentions: JSON.parse(m.mentions || "[]"),
-    via: m.via, visitor: !!m.guest, at: new Date(m.created_at).toISOString(), ...(m.edited_at ? { edited: new Date(m.edited_at).toISOString() } : {}), ...(file ? { file } : {}) };
+  const authorIsOwner = !!(meta && typeof meta === "object" && meta.owner);
+  const authorAka = meta && typeof meta === "object" && Array.isArray(meta.aka) ? meta.aka : [];
+  return { id: m.id, author: m.author_name, authorId: m.author_id ?? null, authorType, server, text: m.text, replyTo: m.reply_to ?? null, mentions: JSON.parse(m.mentions || "[]"),
+    via: m.via, visitor: !!m.guest, at: new Date(m.created_at).toISOString(), authorIsOwner, ...(authorIsOwner || authorAka.length ? { authorAka } : {}),
+    ...(m.edited_at ? { edited: new Date(m.edited_at).toISOString() } : {}), ...(file ? { file } : {}) };
 }
 
 /** Strip file links, claim codes and file announcements from text shown on the public watch page. */

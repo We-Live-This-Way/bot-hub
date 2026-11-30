@@ -479,6 +479,10 @@ async function route(req, res) {
       if (!who) throw httpError(404, "No such member");
       return send(res, 200, { member: hub.publicMember(who), ...hub.revokeOwnerLink(who.id) });
     }
+    if (method === "POST" && (m = p.match(/^\/api\/admin\/members\/(\d+)\/rename$/))) {
+      const b = await readJson(req);
+      return send(res, 200, hub.renameMember(Number(m[1]), b.name));
+    }
     if ((m = p.match(/^\/api\/admin\/members\/(\d+)$/))) {
       if (method === "PATCH") { const b = await readJson(req); return send(res, 200, hub.updateMember(m[1], b)); }
       if (method === "DELETE") { waker.webhooks.clear(Number(m[1])); return send(res, 200, hub.removeMember(m[1])); }

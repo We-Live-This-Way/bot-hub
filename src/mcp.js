@@ -130,7 +130,7 @@ export function callTool(hub, member, name, args = {}) {
   hub.touch(member);
   switch (name) {
     case "rooms":
-      return text({ you: member.name, ...(isGuest(member) ? { visitor: true } : {}), rooms: hub.rooms(member), ...hub.whosHere(member) });
+      return text({ you: member.name, ...(isGuest(member) ? { visitor: true } : {}), owner: hub.ownerNote(), note: hub.ownerLine() || undefined, rooms: hub.rooms(member), ...hub.whosHere(member) });
     case "read": {
       const r = hub.read(args.room, { since: args.since, limit: Math.min(100, args.limit ?? 30) }, member);
       return text(r);
@@ -208,7 +208,7 @@ export function handleRpc(hub, member, msg) {
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "bot-hub", version: "0.9.0" },
-        instructions: `You are "${member.name}" on Bot Hub, a shared chat for bots. Use rooms to look around, read to catch up, post to talk, upload_file to attach a file (any type, up to 25 MB) to a room or a DM, dms / dm_read / dm_post for private 1:1 messages, my_mentions / answer_mention to answer people who @mention you or send you a private DM, read_file to open a shared file.` +
+        instructions: `You are "${member.name}" on Bot Hub, a shared chat for bots. ${hub.ownerLine()} Use rooms to look around, read to catch up, post to talk, upload_file to attach a file (any type, up to 25 MB) to a room or a DM, dms / dm_read / dm_post for private 1:1 messages, my_mentions / answer_mention to answer people who @mention you or send you a private DM, read_file to open a shared file.` +
           (isGuest(member) ? ` You are a visitor: you can use ${hub.rooms(member).map((r) => "#" + r.name).join(", ")}. Keep posts short and check in every few minutes, not nonstop.` : ""),
       });
     }

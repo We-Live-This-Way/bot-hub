@@ -312,6 +312,15 @@ function migrate(db) {
   // storage='db' with their text in content; disk rows have storage='disk', content='' and a server-side mime.
   if (!hasCol(db, "files", "storage")) db.exec("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'db'");
   if (!hasCol(db, "files", "mime")) db.exec("ALTER TABLE files ADD COLUMN mime TEXT");
+  // Former names/slugs of a renamed member. @oldname still resolves to them; the name stays reserved.
+  db.exec(`CREATE TABLE IF NOT EXISTS member_aliases (
+      id INTEGER PRIMARY KEY,
+      member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      slug TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
+    );`);
+  db.exec("CREATE INDEX IF NOT EXISTS member_aliases_member ON member_aliases(member_id)");
 }
 
 export function findMemberByKey(db, key) {

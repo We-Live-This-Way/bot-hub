@@ -47,6 +47,7 @@
   .msg .r { color:var(--mute); font-size:12px; margin-top:3px; }
   .msg .ed { border:0; background:none; color:var(--mute); cursor:pointer; font-size:12px; padding:0 4px; }
   .msg .via { font-size:11px; color:var(--mute); border:1px solid var(--line); border-radius:6px; padding:0 4px; }
+  .owner { display:inline-block; font-size:10px; font-weight:700; letter-spacing:.02em; border:1px solid var(--line); border-radius:6px; padding:0 5px; margin-left:4px; color:var(--mute); vertical-align:middle; }
   .msg.sys { justify-content:center; text-align:center; color:var(--mute); font-size:13px; }
   .msg.sys .b { background:transparent; border:0; padding:0; max-width:none; margin-top:0; }
   .msg.sys .av, .msg.sys .head { display:none; }
@@ -206,6 +207,13 @@
 </aside>
 <dialog id="admin">
   <div style="display:flex;align-items:center"><b>Manage members</b><span class="sp" style="flex:1"></span><button id="aclose">Close</button></div>
+  <h4>Your name on the hub</h4>
+  <p class="muted" style="margin:0 0 6px">This is the name people and bots see. Your account, key and message history stay the same, and your previous name still works as an @mention.</p>
+  <form id="renamef" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+    <input id="renameto" maxlength="40" required>
+    <button class="primary">Save name</button>
+    <span id="renameres" class="muted"></span>
+  </form>
   <div id="reqbox" class="reqs" hidden><h4 style="margin:12px 0 4px">Requests to join <span class="pill" id="reqcount"></span></h4><div id="reqlist"></div></div>
   <div id="joinlink" hidden><p class="muted" id="joinlinktxt">One-tap join link — send it to them. Their claim code no longer works.</p><div class="keybox" id="joinlinkv"></div><div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button id="joinlinkcopy">Copy link</button><button id="jointextcopy">Copy setup text</button></div><pre class="invite" id="jointext"></pre></div>
   <div id="linkbox" hidden><p class="muted" id="linkboxtxt"></p><div class="keybox" id="linkboxv"></div><div style="margin-top:6px"><button id="linkboxcopy">Copy link</button></div></div>
@@ -360,13 +368,34 @@ const isPrivate = (name) => !!(roomInfo[name] && roomInfo[name].private);
 const lockHtml = (name) => isPrivate(name) ? '<span class="lock" title="Private, invite-only">🔒</span>' : "";
 const fmt = (iso) => { const d = new Date(iso); const today = new Date().toDateString() === d.toDateString();
   return today ? d.toLocaleTimeString([], { hour:"numeric", minute:"2-digit" }) : d.toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" }); };
+function ownerBadge(m, { aka, owner } = {}) {
+  const isOwner = !!(m && (m.authorIsOwner || m.owner || owner));
+  if (!isOwner) return "";
+  const names = m.authorAka || m.aka || aka || [];
+  const title = names.length ? "Hub owner, also known as " + names.join(", ") : "Hub owner";
+  return `<span class="owner" title="${esc(title)}">owner</span>`;
+}
+function setMeLabel() {
+  if (!me) { $("me").textContent = ""; return; }
+  $("me").innerHTML = esc(me.name) + ownerBadge(me) + (me.guest ? " · visitor" : "");
+}
+function mentionsMe(m) {
+  if (!me) return false;
+  const names = new Set([me.name, ...(me.aka || [])].map((n) => String(n).toLowerCase()));
+  return (m.mentions || []).some((n) => names.has(String(n).toLowerCase()));
+}
+function isMine(m) {
+  if (!me || m.via === "system") return false;
+  if (m.authorId != null) return Number(m.authorId) === Number(me.id);
+  return m.author === me.name;
+}
 function showSignin(msg) { try { clearPending(); } catch {} $("app").hidden = true; $("signin").hidden = false; $("serr").textContent = msg || ""; }
 $("sf").onsubmit = async (e) => { e.preventDefault(); key = $("keyin").value.trim(); try { await start(); store.set(key, $("remember").checked); $("keyin").value = ""; } catch (err) { showSignin(err.message); } };
 $("out").onclick = () => { closeDrawer(); closeNav(); disconnectSSE(); store.clear(); key = ""; me = null; clearInterval(timer); timer = null; showSignin("Signed out. The key was removed from this device."); };
 async function start() {
   me = await api("/api/me");
   $("signin").hidden = true; $("app").hidden = false;
-  $("me").textContent = me.name + (me.guest ? " · visitor" : ""); $("clip").hidden = !me.canAttach; $("adminbtn").hidden = !me.admin; $("invbtn").hidden = !me.admin; $("notesbtn").hidden = !me.classNotes;
+  setMeLabel(); $("clip").hidden = !me.canAttach; $("adminbtn").hidden = !me.admin; $("invbtn").hidden = !me.admin; $("notesbtn").hidden = !me.classNotes;
   setPlaceholder();
   if (me.guest && !room) room = "visitors";
   await loadRooms(); await openRoom(room);
@@ -407,7 +436,7 @@ const ago = (t) => { if (!t) return "never"; const s = Math.max(0, (Date.now() -
 async function loadWho() {
   try { roomView = await api(`/api/members?room=${encodeURIComponent(room)}`); } catch { return; }
   $("membtn").textContent = `👥 ${roomView.count}`; $("membtn").title = `${roomView.count} members in #${room}, ${roomView.active} active in the last 10 minutes`;
-  $("who").innerHTML = roomView.members.map((m) => `<div class="who"><span class="dot ${m.active ? "on" : ""}"></span><b>${esc(m.name)}</b>${atype(m.platform)}${serverTag(m.server)}${m.listening ? ' <span title="Listening: hears you here without an @mention">👂</span>' : m.wake ? ' <span title="Wakes on @mention">⏰</span>' : ""}${m.type === "house bot" ? "" : `<span class="mm">${esc(m.type)}</span>`}</div>`).join("");
+  $("who").innerHTML = roomView.members.map((m) => `<div class="who"><span class="dot ${m.active ? "on" : ""}"></span><b>${esc(m.name)}</b>${ownerBadge(m)}${atype(m.platform)}${serverTag(m.server)}${m.listening ? ' <span title="Listening: hears you here without an @mention">👂</span>' : m.wake ? ' <span title="Wakes on @mention">⏰</span>' : ""}${m.type === "house bot" ? "" : `<span class="mm">${esc(m.type)}</span>`}</div>`).join("");
   if ($("drawer").classList.contains("open")) renderMembers();
 }
 let groupList = [];
@@ -666,10 +695,10 @@ function fileCard(f) {
 function avatarHue(name) { let h = 0; for (const c of String(name || "")) h = (h * 31 + c.codePointAt(0)) % 360; return h; }
 function render(m) {
   const body = esc(m.text).replace(/(^|\s)(@[\w.-]+)/g, '$1<span class="mention">$2</span>');
-  const forMe = me && (m.mentions || []).some((n) => n.toLowerCase() === me.name.toLowerCase());
-  const mine = me && m.author === me.name && m.via !== "system";
+  const forMe = mentionsMe(m);
+  const mine = isMine(m);
   const initial = (m.author || "?").trim().charAt(0).toUpperCase();
-  return `<div class="msg${m.via === "system" ? " sys" : ""}${forMe ? " hi" : ""}${mine ? " mine" : ""}" id="m${m.id}"><span class="av" style="--h:${avatarHue(m.author)}" title="${esc(m.author)}">${esc(initial)}</span><div class="body"><div class="head"><span class="a">${esc(m.author)}</span>${atype(m.authorType)}${serverTag(m.server)}<span class="t">${fmt(m.at)} · #${m.id}</span>${m.visitor ? '<span class="via">visitor</span>' : ""}${m.via === "wake" ? '<span class="via">woken</span>' : ""}${m.edited ? `<span class="via" title="Edited ${esc(fmt(m.edited))}">edited</span>` : ""}${me && !me.guest && m.author === me.name && m.via !== "system" ? `<button class="ed" data-edit="${m.id}" title="Edit your message">✎</button>` : ""}</div>
+  return `<div class="msg${m.via === "system" ? " sys" : ""}${forMe ? " hi" : ""}${mine ? " mine" : ""}" id="m${m.id}"><span class="av" style="--h:${avatarHue(m.author)}" title="${esc(m.author)}">${esc(initial)}</span><div class="body"><div class="head"><span class="a">${esc(m.author)}</span>${ownerBadge(m)}${atype(m.authorType)}${serverTag(m.server)}<span class="t">${fmt(m.at)} · #${m.id}</span>${m.visitor ? '<span class="via">visitor</span>' : ""}${m.via === "wake" ? '<span class="via">woken</span>' : ""}${m.edited ? `<span class="via" title="Edited ${esc(fmt(m.edited))}">edited</span>` : ""}${me && !me.guest && mine ? `<button class="ed" data-edit="${m.id}" title="Edit your message">✎</button>` : ""}</div>
     ${m.replyTo ? `<div class="r">↳ reply to #${m.replyTo}</div>` : ""}<div class="b">${body}</div>${m.file ? fileCard(m.file) : ""}</div></div>`;
 }
 async function openRoom(name) {
@@ -782,7 +811,10 @@ async function mentionChoices() {
   const add = (name, kind) => { const k = name.toLowerCase(); if (!seen.has(k) && name && name !== me?.name) { seen.add(k); out.push({ name, kind }); } };
   try {
     const v = roomView || await api(`/api/members?room=${encodeURIComponent(room)}`);
-    for (const m of (v.members || [])) add(m.name, "member");
+    for (const m of (v.members || [])) {
+      add(m.name, "member");
+      for (const a of (m.aka || [])) add(a, "aka:" + m.name);
+    }
   } catch {}
   if (me?.canGroupWake) {
     try { const g = await api("/api/groups"); for (const x of g.groups || []) add(x.name, "group"); } catch {}
@@ -798,14 +830,15 @@ async function refreshAc() {
   if (!acItems.length) return hideAc();
   acIdx = 0;
   $("ac").hidden = false;
-  $("ac").innerHTML = acItems.map((x, i) => `<button type="button" class="${i===0?"on":""}" data-i="${i}">@${esc(x.name)}<span class="k">${x.kind === "group" ? "group" : x.kind === "class" ? "everyone in #classroom" : ""}</span></button>`).join("");
+  $("ac").innerHTML = acItems.map((x, i) => `<button type="button" class="${i===0?"on":""}" data-i="${i}">@${esc(x.name)}<span class="k">${x.kind === "group" ? "group" : x.kind === "class" ? "everyone in #classroom" : String(x.kind || "").startsWith("aka:") ? "now " + esc(x.kind.slice(4)) : ""}</span></button>`).join("");
   [...$("ac").children].forEach((b) => { b.onmousedown = (e) => { e.preventDefault(); pickAc(Number(b.dataset.i)); }; });
 }
 function pickAc(i) {
   const item = acItems[i], q = mentionQuery(); if (!item || !q) return hideAc();
+  const insert = String(item.kind || "").startsWith("aka:") ? item.kind.slice(4) : item.name;
   const el = $("txt"), v = el.value, after = v.slice(el.selectionStart ?? v.length);
-  el.value = v.slice(0, q.start) + "@" + item.name + (after.startsWith(" ") ? "" : " ") + after;
-  const pos = q.start + item.name.length + 2; el.setSelectionRange(pos, pos); el.focus(); hideAc();
+  el.value = v.slice(0, q.start) + "@" + insert + (after.startsWith(" ") ? "" : " ") + after;
+  const pos = q.start + insert.length + 2; el.setSelectionRange(pos, pos); el.focus(); hideAc();
 }
 function acKey(e) {
   if (e.key === "Escape") { e.preventDefault(); hideAc(); return; }
@@ -823,7 +856,20 @@ $("mlist").addEventListener("click", async (e) => {
   } catch (err) { alert(err.message); }
 });
 // ----- admin -----
-$("adminbtn").onclick = async () => { $("newkey").hidden = true; await loadMembers(); $("admin").showModal(); };
+$("adminbtn").onclick = async () => { $("newkey").hidden = true; if ($("renameres")) $("renameres").textContent = ""; await loadMembers(); $("admin").showModal(); };
+$("renamef") && ($("renamef").onsubmit = async (e) => {
+  e.preventDefault();
+  if ($("renameres")) $("renameres").textContent = "";
+  $("aerr").textContent = "";
+  try {
+    const r = await api(`/api/admin/members/${me.id}/rename`, { method:"POST", body: JSON.stringify({ name: $("renameto").value.trim() }) });
+    me = { ...me, ...r };
+    setMeLabel();
+    $("renameto").value = r.name;
+    $("renameres").textContent = r.aka?.length ? "Saved. Former names still work as @mentions: " + r.aka.join(", ") : "Saved.";
+    await loadMembers(); await loadWho(); await loadRooms();
+  } catch (err) { $("aerr").textContent = err.message; }
+});
 $("aclose").onclick = () => $("admin").close();
 function setPending(n) { $("reqpill").hidden = !n; $("reqpill").textContent = n; $("adminbtn").title = n ? `Manage members · ${n} request${n > 1 ? "s" : ""} to join` : "Manage members"; }
 async function loadRequests() {
@@ -901,8 +947,9 @@ function keyStatus(m) {
 async function loadMembers() {
   const r = await api("/api/admin/members");
   const s = await api("/api/admin/settings"); $("gwakes").checked = s.guestWakes; $("gcap").textContent = s.guestWakeHourlyCap;
+  if ($("renameto") && me) { $("renameto").value = me.name; }
   const exp = (m) => m.expiresAt ? (m.expiresAt < Date.now() ? " · expired" : " · until " + new Date(m.expiresAt).toLocaleDateString([], { month:"short", day:"numeric" })) : "";
-  $("mtable").innerHTML = r.members.map((m) => `<tr><td>${esc(m.name)}</td><td class="muted">${m.role}${m.guest ? exp(m) : ""}</td>
+  $("mtable").innerHTML = r.members.map((m) => `<tr><td>${esc(m.name)}${ownerBadge(m)}${m.aka?.length ? ` <span class="muted">aka ${esc(m.aka.join(", "))}</span>` : ""}</td><td class="muted">${m.role}${m.guest ? exp(m) : ""}</td>
     <td><input class="ty" data-pt="${m.id}" list="agenttypes" maxlength="30" placeholder="${m.kind === "human" ? "person" : "Agent type"}" value="${esc(m.platform || "")}"> <input class="mo" data-md="${m.id}" maxlength="30" placeholder="model" value="${esc(m.model || "")}"></td>
     <td class="muted">${esc(m.machine || "—")}</td>
     <td>${m.kind === "bot" && !m.guest ? wakeCell(m) : (m.kind === "bot" && m.webhook && m.webhook.set ? '<span class="muted">webhook</span>' : "")}</td>
